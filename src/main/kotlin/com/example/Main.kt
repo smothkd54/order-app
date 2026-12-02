@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.shared.infrastructure.DatabaseFactory
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 
 private val HINT = """

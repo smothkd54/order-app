@@ -1,5 +1,7 @@
 plugins {
     kotlin("jvm") version "2.3.20"
+    // Must match the Kotlin compiler version exactly.
+    kotlin("plugin.serialization") version "2.3.20"
     application
 }
 
@@ -22,7 +24,19 @@ dependencies {
     // Lab 10 replaces this with the JSON encoder configuration.
     implementation("ch.qos.logback:logback-classic:1.5.18")
 
+    // Ktor 3.4.4 is the newest release whose Kotlin metadata (stdlib 2.3.0) is
+    // readable by the 2.3.20 compiler. 3.5.x and 3.6.x declare stdlib 2.3.21.
+    implementation("io.ktor:ktor-server-core:3.4.4")
+    implementation("io.ktor:ktor-server-netty:3.4.4")
+    implementation("io.ktor:ktor-server-content-negotiation:3.4.4")
+    implementation("io.ktor:ktor-server-status-pages:3.4.4")
+    implementation("io.ktor:ktor-serialization-kotlinx-json:3.4.4")
+    // Exactly the version built with Kotlin 2.3.20; 1.12+ needs stdlib 2.4.10.
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
+
     testImplementation(kotlin("test"))
+    testImplementation("com.tngtech.archunit:archunit-junit5:1.5.1")
+    testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
 }
 
 java {

@@ -1,18 +1,18 @@
 package com.example.lab2
 
-import com.example.DatabaseFactory
-import com.example.dao.CustomerEntity
-import com.example.domain.Customer
-import com.example.domain.OrderStatus
-import com.example.domain.Product
-import com.example.repository.CustomerRepository
-import com.example.repository.NewOrderItem
-import com.example.repository.OrderRepository
-import com.example.repository.ProductRepository
-import com.example.schema.Customers
-import com.example.schema.OrderItems
-import com.example.schema.Orders
-import com.example.schema.Products
+import com.example.shared.infrastructure.DatabaseFactory
+import com.example.customers.infrastructure.CustomerEntity
+import com.example.customers.domain.Customer
+import com.example.orders.domain.OrderStatus
+import com.example.orders.domain.Product
+import com.example.lab2.dsl.Lab2CustomerDsl
+import com.example.lab2.dsl.Lab2OrderItem
+import com.example.lab2.dsl.Lab2OrderDsl
+import com.example.lab2.dsl.Lab2ProductDsl
+import com.example.customers.infrastructure.Customers
+import com.example.orders.infrastructure.OrderItems
+import com.example.orders.infrastructure.Orders
+import com.example.orders.infrastructure.Products
 import org.jetbrains.exposed.v1.exceptions.ExposedSQLException
 import org.jetbrains.exposed.v1.jdbc.SchemaUtils
 import org.jetbrains.exposed.v1.jdbc.selectAll
@@ -53,7 +53,7 @@ fun main() {
 
     // ---------------------------------------------------------------- [2/8]
     val customer = transaction(database) {
-        CustomerRepository.create("Ada Lovelace $suffix", "lab2+$suffix@example.com")
+        Lab2CustomerDsl.create("Ada Lovelace $suffix", "lab2+$suffix@example.com")
     }
     println()
     println("[2/8] CREATE CUSTOMER")
@@ -61,17 +61,17 @@ fun main() {
 
     // ---------------------------------------------------------------- [3/8]
     val (keyboard, hub) = transaction(database) {
-        val first = ProductRepository.create("Mechanical Keyboard $suffix", BigDecimal("129.00"))
-        val second = ProductRepository.create("USB-C Hub $suffix", BigDecimal("59.90"))
+        val first = Lab2ProductDsl.create("Mechanical Keyboard $suffix", BigDecimal("129.00"))
+        val second = Lab2ProductDsl.create("USB-C Hub $suffix", BigDecimal("59.90"))
         first to second
     }
     val order = transaction(database) {
-        OrderRepository.placeOrder(
+        Lab2OrderDsl.placeOrder(
             customerId = customer.id,
             items = listOf(
-                NewOrderItem(keyboard.id, quantity = 2, unitPrice = keyboard.price),
-                NewOrderItem(hub.id, quantity = 1, unitPrice = hub.price),
-                NewOrderItem(keyboard.id, quantity = 1, unitPrice = keyboard.price),
+                Lab2OrderItem(keyboard.id, quantity = 2, unitPrice = keyboard.price),
+                Lab2OrderItem(hub.id, quantity = 1, unitPrice = hub.price),
+                Lab2OrderItem(keyboard.id, quantity = 1, unitPrice = keyboard.price),
             ),
         )
     }
@@ -81,7 +81,7 @@ fun main() {
     println("      3 order_items -> 2 x ${keyboard.name}, 1 x ${hub.name}, 1 x ${keyboard.name}")
 
     // ---------------------------------------------------------------- [4/8]
-    val details = transaction(database) { OrderRepository.details(order.id) }
+    val details = transaction(database) { Lab2OrderDsl.details(order.id) }
         ?: error("order ${order.id} not found when reading it back")
     println()
     println("[4/8] RETRIEVE ORDER    (orders innerJoin customers, then items innerJoin products)")
@@ -93,9 +93,9 @@ fun main() {
 
     // ---------------------------------------------------------------- [5/8]
     val updatedRows = transaction(database) {
-        OrderRepository.updateStatus(order.id, OrderStatus.CONFIRMED)
+        Lab2OrderDsl.updateStatus(order.id, OrderStatus.CONFIRMED)
     }
-    val reread = transaction(database) { OrderRepository.findById(order.id) }
+    val reread = transaction(database) { Lab2OrderDsl.findById(order.id) }
     println()
     println("[5/8] UPDATE STATUS")
     println("      rows updated=$updatedRows  status now=${reread?.status}")
@@ -103,10 +103,10 @@ fun main() {
 
     // ---------------------------------------------------------------- [6/8]
     val throwaway = transaction(database) {
-        CustomerRepository.create("Throwaway $suffix", "throwaway+$suffix@example.com")
+        Lab2CustomerDsl.create("Throwaway $suffix", "throwaway+$suffix@example.com")
     }
-    val deletedRows = transaction(database) { CustomerRepository.delete(throwaway.id) }
-    val stillThere = transaction(database) { CustomerRepository.findById(throwaway.id) }
+    val deletedRows = transaction(database) { Lab2CustomerDsl.delete(throwaway.id) }
+    val stillThere = transaction(database) { Lab2CustomerDsl.findById(throwaway.id) }
     println()
     println("[6/8] DELETE CUSTOMER")
     println("      deleted rows=$deletedRows  still present=${stillThere != null}")
@@ -140,16 +140,16 @@ fun main() {
     // ---------------------------------------------------------------- [8/8]
     // Counts are read in their own transactions; the try/catch wraps the writing
     // transaction from the outside so the rollback has already happened here.
-    val before = transaction(database) { CustomerRepository.count() }
+    val before = transaction(database) { Lab2CustomerDsl.count() }
     val freshEmail = "atomic+$suffix@example.com"
     try {
         // A duplicate-key failure is expected here, so set the per-transaction
         // retry budget to 1; otherwise Exposed repeats the failed block three times.
         transaction(database) {
             maxAttempts = 1
-            CustomerRepository.create("Atomic first $suffix", freshEmail)
+            Lab2CustomerDsl.create("Atomic first $suffix", freshEmail)
             // Same email as the customer from [2/8] -> UNIQUE violation.
-            CustomerRepository.create("Atomic second $suffix", customer.email)
+            Lab2CustomerDsl.create("Atomic second $suffix", customer.email)
         }
         println()
         println("[8/8] ATOMICITY         FAILED: the duplicate email was accepted")
@@ -158,7 +158,7 @@ fun main() {
         println("[8/8] ATOMICITY")
         println("      expected failure: ${e.message?.lineSequence()?.firstOrNull()}")
     }
-    val after = transaction(database) { CustomerRepository.count() }
+    val after = transaction(database) { Lab2CustomerDsl.count() }
     println("      customers before=$before  after=$after  (first insert rolled back too)")
     check(before == after) { "transaction was not rolled back: before=$before after=$after" }
 

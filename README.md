@@ -1,4 +1,4 @@
-# Order Management — Laboratories 1–2
+# Order Management — Laboratories 1–4
 
 Kotlin + Exposed + PostgreSQL baseline for the *Corporate Application Development with Kotlin and SQL* course.
 This project is the starting point for all ten laboratory works.
@@ -93,11 +93,11 @@ Double-click **`Lab 1 - See Result`** / **`Lab 2 - See Result`** on the Desktop 
 
 | Step | Code |
 |---|---|
-| Domain model + `init` validation | `domain/Customer.kt`, `Product.kt`, `OrderItem.kt`, `Order.kt` |
-| `OrderStatus` | `domain/OrderStatus.kt` — an **enum**, see the note below |
-| Exposed tables | `schema/Customers.kt`, `Products.kt`, `Orders.kt`, `OrderItems.kt` |
-| DSL CRUD (+ joins) | `repository/CustomerRepository.kt`, `ProductRepository.kt`, `OrderRepository.kt` |
-| DAO entity | `dao/CustomerDao.kt` (`CustomerEntity : UUIDEntity`) |
+| Domain model + `init` validation | `customers/domain/Customer.kt`, `orders/domain/{Product,OrderItem,Order}.kt` |
+| `OrderStatus` | `orders/domain/OrderStatus.kt` — an **enum**, see the note below |
+| Exposed tables | `customers/infrastructure/Customers.kt`, `orders/infrastructure/{Products,Orders,OrderItems}.kt` |
+| DSL CRUD (+ joins) | `lab2/dsl/Lab2CustomerDsl.kt`, `Lab2ProductDsl.kt`, `Lab2OrderDsl.kt` |
+| DAO entity | `customers/infrastructure/CustomerEntity.kt` (`CustomerEntity : UUIDEntity`) |
 | Test script | `lab2/Lab2Script.kt`, run with `.\gradlew.bat lab2` |
 
 The script is labelled `[0/8]` … `[8/8]` and covers schema creation, `init` validation, insert, select,
@@ -154,6 +154,44 @@ show that. Lab 3 keeps the same column shape.
 `orders.status` also carries `orders_status_check`, a four-value `CHECK` the lab text does not name;
 the header of `lab3/schema.sql` explains why it is there and what Lab 7's V3 migration must reproduce.
 
+## Laboratory 3 — analytical SQL
+
+`lab3/schema.sql`, `seed.sql`, `queries.sql` and `explain.sql` hold the analytical
+schema and five reporting queries (top customers, revenue by month, product
+ranking, category roll-up, recent pending orders). The schema is a superset of
+the Lab 2 tables — `categories`, `product_categories`, indexes — and keeps the
+`orders_status_check` constraint described above. Proof: `logs/lab3-queries.txt`
+and `logs/lab3-explain.txt`.
+
+## Laboratory 4 — modular monolith
+
+| Piece | Code |
+|---|---|
+| Module packages | `customers`, `orders`, `shared`, `api` |
+| Customer use cases | `customers/application/CustomerService.kt` |
+| Order use cases + invariants | `orders/application/OrderService.kt`, `orders/domain/Order.kt` |
+| Ports | `CustomerLookup`, `ProductPrices` in `orders/application/Ports.kt` |
+| Event contract + bus | `shared/events/{DomainEvent,OrderPlaced,InProcessEventBus}.kt` |
+| Subscriber | `customers/infrastructure/CustomerSubscriber.kt` |
+| REST endpoints | `POST /api/v1/customers`, `POST /api/v1/orders` in `api/Routes.kt` |
+| Composition root | `api/Application.kt` |
+| Boundary tests | `src/test/kotlin/com/example/architecture/ModuleBoundariesTest.kt` |
+
+```powershell
+.\gradlew.bat test           # ArchUnit boundaries + service invariants
+.\gradlew.bat installDist
+java -cp "build/install/order-app/lib/*" com.example.api.ApplicationKt
+```
+
+The server listens on 8080 and uses the same `DB_PASSWORD`. Register a customer,
+then place an order; `CustomerSubscriber` logs `OrderPlaced` after the inserts
+commit. `logs/lab4-api.txt` captures a full run (201 / 201 / 400 / 400 / 404 /
+400). The one-page boundary document is `docs/lab4-boundaries.md`.
+
+`internal` is not used for the boundaries: the modules are packages inside one
+compilation unit, where `internal` is module-wide. ArchUnit is the lab's stated
+alternative and fails the build on a forbidden import.
+
 ## Project layout
 
 ```
@@ -164,22 +202,32 @@ order-app/
   RUN-LAB1.cmd
   RUN-LAB2.cmd
   scripts/run-lab.cmd
+  lab3/                      # schema.sql, seed.sql, queries.sql, explain.sql
+  docs/lab4-boundaries.md
   src/main/kotlin/com/example/
-    DatabaseFactory.kt       # Hikari pool + Exposed Database
     Main.kt                  # Lab 1: SELECT version(), SELECT 1
-    domain/                  # Customer, Product, Order, OrderItem, OrderStatus
-    schema/                  # 4 DSL Tables + CustomersDao (DAO mapping)
-    repository/              # DSL CRUD: customers, products, orders
-    dao/CustomerDao.kt       # CustomerEntity : UUIDEntity
-    lab2/Lab2Script.kt       # labelled [0/8] .. [8/8] demonstration
+    shared/infrastructure/   # DatabaseFactory (Hikari + Exposed)
+    shared/events/           # DomainEvent, OrderPlaced, InProcessEventBus
+    customers/domain/        # Customer
+    customers/application/   # CustomerRepository, CustomerService
+    customers/infrastructure/# Customers, CustomerEntity, repositories, subscriber
+    orders/domain/           # Product, Order, OrderItem, OrderStatus
+    orders/application/      # OrderRepository, OrderService, ports
+    orders/infrastructure/   # tables, ExposedOrderRepository, ExposedProductPrices
+    api/                     # DTOs, routes, CustomerLookupAdapter, composition root
+    lab2/                    # Lab 2 script + its DSL helpers
+  src/test/kotlin/com/example/
+    architecture/            # ArchUnit boundary rules
+    orders/                  # OrderService invariants + event delivery
   src/main/resources/logback.xml
-  logs/                      # ignored by git; proof-of-work captures
+  logs/                      # ignored by git; captured in proof-of-work.zip
 ```
 
 ## Build and run
 
 ```powershell
 .\gradlew.bat build          # compile + test
+.\gradlew.bat test           # ArchUnit boundaries + OrderService invariants
 .\gradlew.bat run            # Lab 1: connect and print the PostgreSQL version
 .\gradlew.bat lab2           # Lab 2: DSL + DAO + validation + rollback demo
 .\gradlew.bat installDist    # produces build/install/order-app/bin/order-app.bat
@@ -255,6 +303,9 @@ Two stale-state rules learned the hard way:
 | `logs\lab1-run.txt` | Lab 1 app output with HikariCP INFO and Exposed DEBUG SQL |
 | `logs\lab2-run.txt` | full `[0/8]`…`[8/8]` script output, including the expected unique violation |
 | `logs\lab2-psql.txt` | `\dt`, `\d` for all four tables, row counts, join and line-total queries |
+| `logs\lab3-queries.txt` | the five reporting queries against the seeded schema |
+| `logs\lab3-explain.txt` | `EXPLAIN (ANALYZE, BUFFERS)` for the same queries |
+| `logs\lab4-api.txt` | live Ktor transcript: 201/201/400/400/404/400 and the delivered `OrderPlaced` |
 
 The GigaIDE screenshots are the one manual deliverable: open the Database tool window, connect to
 `corporate_dev@localhost`, refresh `public`, and capture the schema tree and the two SQL-console queries
