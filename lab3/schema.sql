@@ -17,6 +17,18 @@
 --   * NUMERIC(12,2) price and unit_price
 --   * TIMESTAMP WITHOUT TIME ZONE created_at (not TIMESTAMPTZ)
 --
+-- `orders.status` also carries orders_status_check, which the lab text
+-- does not name. The column is VARCHAR(20) mapped by enumerationByName
+-- to a four-value enum, so without the check the database accepts any
+-- string and a bad value only fails later, on read. Exposed's own DDL
+-- does not emit it: a database created by `gradlew lab2` alone has no
+-- constraint, and this script is what installs it.
+--
+-- Lab 7's V3__create_orders_and_items.sql must reproduce this check
+-- (and order_items_quantity_check), or a fresh flywayMigrate - and the
+-- Testcontainers database in Lab 9 - will build a different schema
+-- from this one.
+--
 -- Run with:
 --   psql -w -h localhost -p 5434 -U gigaide -d corporate_dev -v ON_ERROR_STOP=1 -f lab3/schema.sql
 -- ============================================================
@@ -53,6 +65,9 @@ CREATE TABLE orders (
     customer_id UUID         NOT NULL,
     status      VARCHAR(20)  NOT NULL,
     created_at  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    -- Mirrors the OrderStatus enum; see the header note and Lab 7's V3.
+    CONSTRAINT orders_status_check
+        CHECK (status IN ('PENDING', 'CONFIRMED', 'SHIPPED', 'CANCELLED')),
     CONSTRAINT fk_orders_customer_id__id
         FOREIGN KEY (customer_id) REFERENCES customers (id)
         ON UPDATE RESTRICT ON DELETE RESTRICT

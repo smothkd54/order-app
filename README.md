@@ -151,6 +151,9 @@ the compatible choice.
 same product can appear on two lines of one order. The script places three items across two products to
 show that. Lab 3 keeps the same column shape.
 
+`orders.status` also carries `orders_status_check`, a four-value `CHECK` the lab text does not name;
+the header of `lab3/schema.sql` explains why it is there and what Lab 7's V3 migration must reproduce.
+
 ## Project layout
 
 ```
