@@ -1,0 +1,10 @@
+.gradle/
+build/
+.idea/
+*.iml
+.kotlin/
+.env
+local.properties
+logs/
+share/
+.gigaide/

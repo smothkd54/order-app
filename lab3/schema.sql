@@ -1,0 +1,102 @@
+-- ============================================================
+-- Laboratory 3 - schema for the order-management system
+--
+-- This script RE-CREATES the four tables and therefore destroys
+-- their data. It starts with DROP TABLE IF EXISTS so it can be run
+-- on a database that still holds the Lab 2 tables, which Exposed
+-- created without `customers.created_at`, `products.attributes`
+-- and the `order_items.quantity > 0` check.
+--
+-- Lab 7 replaces this recreate-from-scratch approach with Flyway
+-- migrations; until then a full reset is the intended tool.
+--
+-- Types mirror what Exposed created in Lab 2 (confirmed with \d),
+-- so the Kotlin code keeps working unchanged:
+--   * UUID ids (javaUUID)
+--   * VARCHAR(200) name, VARCHAR(255) email, VARCHAR(20) status
+--   * NUMERIC(12,2) price and unit_price
+--   * TIMESTAMP WITHOUT TIME ZONE created_at (not TIMESTAMPTZ)
+--
+-- Run with:
+--   psql -w -h localhost -p 5434 -U gigaide -d corporate_dev -v ON_ERROR_STOP=1 -f lab3/schema.sql
+-- ============================================================
+
+DROP TABLE IF EXISTS order_items, orders, products, customers CASCADE;
+
+-- ------------------------------------------------------------
+-- customers
+-- ------------------------------------------------------------
+CREATE TABLE customers (
+    id         UUID         PRIMARY KEY DEFAULT gen_random_uuid(),
+    name       VARCHAR(200) NOT NULL,
+    email      VARCHAR(255) NOT NULL,
+    created_at TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT customers_email_unique UNIQUE (email)
+);
+
+-- ------------------------------------------------------------
+-- products
+-- `attributes` is the PostgreSQL-specific column: JSONB, GIN-indexed.
+-- ------------------------------------------------------------
+CREATE TABLE products (
+    id         UUID          PRIMARY KEY DEFAULT gen_random_uuid(),
+    name       VARCHAR(200)  NOT NULL,
+    price      NUMERIC(12,2) NOT NULL,
+    attributes JSONB         NOT NULL DEFAULT '{}'::jsonb
+);
+
+-- ------------------------------------------------------------
+-- orders
+-- ------------------------------------------------------------
+CREATE TABLE orders (
+    id          UUID         PRIMARY KEY DEFAULT gen_random_uuid(),
+    customer_id UUID         NOT NULL,
+    status      VARCHAR(20)  NOT NULL,
+    created_at  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_orders_customer_id__id
+        FOREIGN KEY (customer_id) REFERENCES customers (id)
+        ON UPDATE RESTRICT ON DELETE RESTRICT
+);
+
+-- ------------------------------------------------------------
+-- order_items
+--
+-- Deviation from the lab text: a surrogate `id` key is used instead
+-- of a composite (order_id, product_id) key, so the same product can
+-- appear on two lines of one order. Lab 2 already modelled it this
+-- way and the Kotlin code depends on it.
+-- ------------------------------------------------------------
+CREATE TABLE order_items (
+    id         UUID          PRIMARY KEY DEFAULT gen_random_uuid(),
+    order_id   UUID          NOT NULL,
+    product_id UUID          NOT NULL,
+    quantity   INTEGER       NOT NULL,
+    unit_price NUMERIC(12,2) NOT NULL,
+    CONSTRAINT order_items_quantity_check CHECK (quantity > 0),
+    CONSTRAINT fk_order_items_order_id__id
+        FOREIGN KEY (order_id) REFERENCES orders (id)
+        ON UPDATE RESTRICT ON DELETE RESTRICT,
+    CONSTRAINT fk_order_items_product_id__id
+        FOREIGN KEY (product_id) REFERENCES products (id)
+        ON UPDATE RESTRICT ON DELETE RESTRICT
+);
+
+-- ------------------------------------------------------------
+-- Indexes required by Lab 3
+-- ------------------------------------------------------------
+CREATE INDEX idx_orders_customer_id ON orders (customer_id);
+CREATE INDEX idx_orders_status      ON orders (status);
+
+-- Partial index: only the rows that are still pending.
+CREATE INDEX idx_orders_pending_created_at
+    ON orders (created_at)
+    WHERE status = 'PENDING';
+
+-- GIN index for the JSONB containment operator (@>).
+CREATE INDEX idx_products_attributes
+    ON products USING gin (attributes);
+
+ANALYZE customers;
+ANALYZE products;
+ANALYZE orders;
+ANALYZE order_items;

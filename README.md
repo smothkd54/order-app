@@ -1,0 +1,274 @@
+# Order Management — Laboratories 1–2
+
+Kotlin + Exposed + PostgreSQL baseline for the *Corporate Application Development with Kotlin and SQL* course.
+This project is the starting point for all ten laboratory works.
+
+## What Lab 1 establishes
+
+| Piece | Value |
+|---|---|
+| IDE | GIGA IDE 2026.1 (`C:\Program Files\GIGA IDE\GIGA IDE 2026.1`), Kotlin/Database/Gradle plugins bundled |
+| Kotlin | 2.3.20 (resolved by Gradle, no local compiler needed) |
+| Gradle | 8.9 via wrapper (`gradlew`), local install at `C:\Gradle\gradle-8.9` |
+| JDK | 21 for the build, bytecode target 17 (matches the Lab 10 image) |
+| PostgreSQL | **14.25**, native Windows installer (EDB), not a container |
+| Service | `postgresql-x64-14`, `StartType = Automatic` |
+| Host port | **5434** — see *Port deviation* below |
+| Database | `corporate_dev`, owner `gigaide` |
+| Client | `psql` 14.25 from `C:\Program Files\PostgreSQL\14\bin` (on PATH) |
+| Pool | HikariCP 6.2.1, `maximumPoolSize = 10`, `isAutoCommit = false` |
+
+## PostgreSQL installation (Lab 1, step 2)
+
+Installed with the official EDB installer, `postgresql-14.25-2-windows-x64.exe`:
+
+- install directory `C:\Program Files\PostgreSQL\14`
+- data directory `C:\Program Files\PostgreSQL\14\data`
+- components `server,commandlinetools` (no pgAdmin, no Stack Builder)
+- port **5434**, service `postgresql-x64-14`
+
+14.25 is the newest 14.x. PostgreSQL 14 reached end of life in November 2026; the syllabus pins 14.8,
+so this stays on 14.x as a lab constraint, not a production recommendation.
+
+### Port deviation
+
+The syllabus uses 5432. On this machine:
+
+| Port | Owner |
+|---|---|
+| 5432 | `tourist_project-db-1` (another project, left untouched) |
+| 5433 | `vision_serve-postgres-1` (compose file claims it) |
+| **5434** | **this project** |
+
+Every connection string, the GigaIDE data source and the Lab 7 Flyway URL use 5434.
+Lab 10's compose file must **not** publish Postgres on 5434 — the app reaches it at `postgres:5432`
+inside the compose network.
+
+### Credentials
+
+Nothing is stored in the repository.
+
+| Use | Mechanism |
+|---|---|
+| Application | `DB_PASSWORD` user environment variable (`setx`), read by `DatabaseFactory` |
+| App URL / user | defaults `localhost:5434` / `gigaide`, overridable with `DB_URL` / `DB_USER` |
+| Admin `psql` | `%APPDATA%\postgresql\pgpass.conf` (two lines: `gigaide` and `postgres`) |
+
+The app has **no password default** — if `DB_PASSWORD` is missing it exits with a checklist instead of
+guessing. `setx` only affects processes started afterwards, so restart terminals and GigaIDE after changing it.
+
+Provisioning was:
+
+```sql
+CREATE ROLE gigaide LOGIN PASSWORD '<password>';
+CREATE DATABASE corporate_dev OWNER gigaide;
+```
+
+All `psql` checks run with `-w` so a missing pgpass entry fails immediately instead of prompting and
+hanging a captured log:
+
+```powershell
+psql -w -h localhost -p 5434 -U gigaide -d corporate_dev -c "SELECT version();"
+```
+
+Proof captured in `logs\lab1-psql.txt` (client version, service state, `version()`, `\conninfo`, `\du`, `\l`).
+
+## One-click run (no technical steps)
+
+Double-click **`Lab 1 - See Result`** / **`Lab 2 - See Result`** on the Desktop (or `RUN-LAB1.cmd` /
+`RUN-LAB2.cmd` in this folder). The launcher:
+
+1. finds `pg_isready` even if PATH is stale (checks `C:\Program Files\PostgreSQL\14\bin`);
+2. checks `pg_isready` on `localhost:5434`;
+3. if the service is stopped, prints the one-line Administrator command and stops — it never elevates;
+4. reads `DB_PASSWORD` from the environment, or from the user environment registry if Explorer cached an
+   old block;
+5. runs the requested Gradle task and leaves the output on screen.
+
+`scripts\run-lab.cmd` holds the shared logic; later labs add a two-line wrapper (`RUN-LAB2.cmd`, ...).
+
+## Laboratory 2 — domain model, DSL and DAO
+
+### What it demonstrates
+
+| Step | Code |
+|---|---|
+| Domain model + `init` validation | `domain/Customer.kt`, `Product.kt`, `OrderItem.kt`, `Order.kt` |
+| `OrderStatus` | `domain/OrderStatus.kt` — an **enum**, see the note below |
+| Exposed tables | `schema/Customers.kt`, `Products.kt`, `Orders.kt`, `OrderItems.kt` |
+| DSL CRUD (+ joins) | `repository/CustomerRepository.kt`, `ProductRepository.kt`, `OrderRepository.kt` |
+| DAO entity | `dao/CustomerDao.kt` (`CustomerEntity : UUIDEntity`) |
+| Test script | `lab2/Lab2Script.kt`, run with `.\gradlew.bat lab2` |
+
+The script is labelled `[0/8]` … `[8/8]` and covers schema creation, `init` validation, insert, select,
+update, delete, `orders innerJoin customers`, the DAO lifecycle, and a deliberate duplicate-email
+failure that proves the whole transaction rolls back.
+
+### Run it
+
+```powershell
+.\gradlew.bat lab2            # or double-click RUN-LAB2.cmd
+```
+
+Each run uses a `UUID` suffix in names and emails, so repeat runs never collide with earlier rows.
+`logs\lab2-run.txt` keeps the full console output, including every statement printed by the `Exposed`
+DEBUG logger.
+
+### The two `customers` mappings
+
+The syllabus uses the DSL `Table` for `Customers` and the DAO `UUIDTable` for the entity. Those are two
+Kotlin objects over **one physical table**:
+
+- `Customers : Table("customers")` owns the DDL. It is the only object passed to
+  `SchemaUtils.create(Customers, Products, Orders, OrderItems)`.
+- `CustomersDao : UUIDTable("customers")` exists only so `UUIDEntity` can inherit from an `IdTable`.
+  It redeclares `name` and `email` because `UUIDTable` cannot inherit columns from `Customers`; it must
+  **never** be passed to `SchemaUtils.create`, or Exposed would try to create the table twice.
+
+Exposed 1.0's `references` signature is
+`<T, S : T, C : Column<S>> C.references(C, Column<T>)`. Because the DSL uses `javaUUID` for every UUID
+column, `customer_id` and `customers.id` are both `Column<java.util.UUID>`, so the reference compiles.
+Using `UUIDTable` for the DSL side would make `customers.id` an `EntityID<UUID>` column and break that call.
+
+### DSL vs DAO
+
+The DSL is a typed query builder: it is concise for joins, projections, aggregates and bulk updates, and
+it makes the generated SQL obvious while learning. The DAO wraps a row in an entity with property
+delegates; `new`, `findById`, mutation and `delete()` need no explicit SQL, which is convenient for simple
+CRUD but hides when statements are flushed and is awkward for reporting queries. This project keeps both:
+DSL repositories for the interesting queries, one DAO entity to show the alternative. The trade-off is
+recorded here rather than turning the whole model into entities.
+
+### `OrderStatus` is an enum
+
+The syllabus says "sealed class", but `enumerationByName("status", 20, OrderStatus::class)` needs a real
+enum so it can map constants by name to a `VARCHAR(20)`. A sealed class cannot be used there; the enum is
+the compatible choice.
+
+### Schema note
+
+`order_items` has its own UUID primary key instead of a composite `(order_id, product_id)` key, so the
+same product can appear on two lines of one order. The script places three items across two products to
+show that. Lab 3 keeps the same column shape.
+
+## Project layout
+
+```
+order-app/
+  build.gradle.kts
+  settings.gradle.kts
+  gradle.properties
+  RUN-LAB1.cmd
+  RUN-LAB2.cmd
+  scripts/run-lab.cmd
+  src/main/kotlin/com/example/
+    DatabaseFactory.kt       # Hikari pool + Exposed Database
+    Main.kt                  # Lab 1: SELECT version(), SELECT 1
+    domain/                  # Customer, Product, Order, OrderItem, OrderStatus
+    schema/                  # 4 DSL Tables + CustomersDao (DAO mapping)
+    repository/              # DSL CRUD: customers, products, orders
+    dao/CustomerDao.kt       # CustomerEntity : UUIDEntity
+    lab2/Lab2Script.kt       # labelled [0/8] .. [8/8] demonstration
+  src/main/resources/logback.xml
+  logs/                      # ignored by git; proof-of-work captures
+```
+
+## Build and run
+
+```powershell
+.\gradlew.bat build          # compile + test
+.\gradlew.bat run            # Lab 1: connect and print the PostgreSQL version
+.\gradlew.bat lab2           # Lab 2: DSL + DAO + validation + rollback demo
+.\gradlew.bat installDist    # produces build/install/order-app/bin/order-app.bat
+```
+
+Expected output:
+
+```
+Connecting to jdbc:postgresql://localhost:5434/corporate_dev (user 'gigaide') ...
+Connected successfully.
+PostgreSQL : PostgreSQL 14.25, compiled by Visual C++ build 1944, 64-bit
+SELECT 1   : 1
+```
+
+## GigaIDE setup
+
+Installed: GIGA IDE 2026.1 (build `261.26222.65.2`), launcher
+`C:\Program Files\GIGA IDE\GIGA IDE 2026.1\bin\idea64.exe`.
+
+1. **Open** `C:\Users\User\Desktop\System_Analysis\App_Dev\order-app` (the Gradle root).
+2. Gradle JVM is auto-detected as JDK 21. If it is not: `Settings → Build, Execution, Deployment →
+   Build Tools → Gradle → Gradle JVM → C:\Program Files\Java\jdk-21`.
+3. **Database** tool window. The project ships a data source named
+   `corporate_dev@localhost` in `.idea\dataSources.xml`:
+
+| Field | Value |
+|---|---|
+| Host | `localhost` |
+| Port | `5434` |
+| Database | `corporate_dev` |
+| User | `gigaide` |
+| Password | the value of `DB_PASSWORD` (the IDE asks once; choose *Save password*) |
+
+   The file contains no password. To put it on the clipboard without printing it:
+
+   ```powershell
+   ((Get-Content "$env:APPDATA\postgresql\pgpass.conf")[0] -split ':')[4] | Set-Clipboard
+   ```
+
+   Then **Test Connection**. For the Lab 1 deliverable, expand the tree and screenshot the active
+   connection. For Lab 2, refresh `corporate_dev → public` so `customers`, `products`, `orders` and
+   `order_items` are visible, then open a SQL console and run:
+
+   ```sql
+   SELECT * FROM orders ORDER BY created_at;
+   SELECT * FROM customers;
+   ```
+
+4. Run `Main.kt` from the gutter, or `.\gradlew.bat run` / `.\gradlew.bat lab2`.
+
+Two stale-state rules learned the hard way:
+
+- Setting the **project SDK** does not rebuild the module model. Restart the IDE (or reload the Gradle
+  project) after changing it, otherwise `No JDK for module 'order-app.main'` persists.
+- After `setx DB_PASSWORD`, restart GigaIDE so its run configurations inherit the variable.
+
+## Troubleshooting
+
+- **`password authentication failed`** — `DB_PASSWORD` does not match the role. Reset it:
+  `psql -w -h localhost -p 5434 -U postgres -d postgres -c "ALTER ROLE gigaide PASSWORD '<new>';"`
+  then `setx DB_PASSWORD "<new>"` and open a new window.
+- **`Connection refused`** — service stopped: `Start-Service postgresql-x64-14` (Administrator).
+- **`DB_PASSWORD is not set`** — `setx DB_PASSWORD "<password>"`, new terminal, restart the IDE.
+- **`psql` / `pg_isready` not found** — open a new terminal, or add
+  `C:\Program Files\PostgreSQL\14\bin` to PATH. The `.cmd` launchers check that path directly.
+- **Wrapper wants to download Gradle** — `gradle-8.9-bin` is cached in `~/.gradle/wrapper/dists`.
+
+## Proof of work
+
+| File | Contents |
+|---|---|
+| `logs\lab1-psql.txt` | `psql` client, service state, `version()`, `\conninfo`, `\du`, `\l` (pgpass only, `-w`) |
+| `logs\lab1-run.txt` | Lab 1 app output with HikariCP INFO and Exposed DEBUG SQL |
+| `logs\lab2-run.txt` | full `[0/8]`…`[8/8]` script output, including the expected unique violation |
+| `logs\lab2-psql.txt` | `\dt`, `\d` for all four tables, row counts, join and line-total queries |
+
+The GigaIDE screenshots are the one manual deliverable: open the Database tool window, connect to
+`corporate_dev@localhost`, refresh `public`, and capture the schema tree and the two SQL-console queries
+listed above. Everything else is reproducible with the commands in this file.
+
+### Docker rollback
+
+The old container is gone; its volume is kept as `corporate_pgdata`. Recreating it requires stopping the
+native service first (both bind 5434):
+
+```powershell
+Stop-Service postgresql-x64-14        # Administrator
+docker run -d --name pg-corporate -p 5434:5432 -v corporate_pgdata:/var/lib/postgresql/data postgres:14.8
+```
+
+## Notes for the following labs
+
+- Exposed **1.0.0** uses `org.jetbrains.exposed.v1.*`; the syllabus snippets are 0.4x/0.5x code.
+- The SQL logger is named **`Exposed`** (not `org.jetbrains.exposed`). `logback.xml` sets it to DEBUG so
+  every generated statement is visible.
