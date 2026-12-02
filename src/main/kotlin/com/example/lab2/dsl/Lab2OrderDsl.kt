@@ -114,5 +114,6 @@ object Lab2OrderDsl {
         customerId = this[Orders.customerId],
         status = this[Orders.status],
         createdAt = this[Orders.createdAt],
+        version = this[Orders.version],
     )
 }

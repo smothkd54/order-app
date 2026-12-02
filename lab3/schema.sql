@@ -29,6 +29,12 @@
 -- Testcontainers database in Lab 9 - will build a different schema
 -- from this one.
 --
+-- Lab 5 adds orders.version (INTEGER NOT NULL DEFAULT 0) for optimistic
+-- locking. Lab 7's V3 must include it, and Lab 9's Testcontainers schema
+-- inherits it from that migration. Existing databases can take the column
+-- without a reset:
+--   ALTER TABLE orders ADD COLUMN IF NOT EXISTS version INTEGER NOT NULL DEFAULT 0;
+--
 -- Run with:
 --   psql -w -h localhost -p 5434 -U gigaide -d corporate_dev -v ON_ERROR_STOP=1 -f lab3/schema.sql
 -- ============================================================
@@ -64,6 +70,8 @@ CREATE TABLE orders (
     id          UUID         PRIMARY KEY DEFAULT gen_random_uuid(),
     customer_id UUID         NOT NULL,
     status      VARCHAR(20)  NOT NULL,
+    -- Lab 5: incremented by every optimistic update; see OrderRepository.save.
+    version     INTEGER      NOT NULL DEFAULT 0,
     created_at  TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
     -- Mirrors the OrderStatus enum; see the header note and Lab 7's V3.
     CONSTRAINT orders_status_check

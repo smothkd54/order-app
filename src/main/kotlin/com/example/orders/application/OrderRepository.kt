@@ -1,6 +1,7 @@
 package com.example.orders.application
 
 import com.example.orders.domain.Order
+import com.example.orders.domain.OrderStatus
 import java.util.UUID
 
 /**
@@ -19,8 +20,30 @@ data class NewOrderItem(
 
 /** Port for order persistence, implemented by ExposedOrderRepository. */
 interface OrderRepository {
-    /** Inserts a new order or updates the status of an existing one. */
+
+    /** Lab 5: inserts the order and all of its items in one transaction. */
+    fun create(order: Order): Order
+
+    /**
+     * Lab 4's aggregate save, now optimistic: a new order is inserted, an existing
+     * one is updated with `WHERE id = ? AND version = ?`. Zero rows updated means
+     * another writer won the race, so this throws [OptimisticLockException].
+     */
     fun save(order: Order): Order
+
     fun findById(id: UUID): Order?
+
+    /** Lab 5: one join query that returns the order and its items. */
+    fun findWithItems(orderId: UUID): Order?
+
     fun findPendingOrders(): List<Order>
+
+    /** Lab 5: PENDING orders older than [days], served by the partial index. */
+    fun findPendingOlderThan(days: Long): List<Order>
+
+    /**
+     * Lab 5: raw status update. Returns false when the id does not exist and
+     * throws [OptimisticLockException] when the row changed meanwhile.
+     */
+    fun updateStatus(orderId: UUID, newStatus: OrderStatus): Boolean
 }

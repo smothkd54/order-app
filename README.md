@@ -1,4 +1,4 @@
-# Order Management — Laboratories 1–4
+# Order Management — Laboratories 1–5
 
 Kotlin + Exposed + PostgreSQL baseline for the *Corporate Application Development with Kotlin and SQL* course.
 This project is the starting point for all ten laboratory works.
@@ -15,6 +15,7 @@ This project is the starting point for all ten laboratory works.
 | Service | `postgresql-x64-14`, `StartType = Automatic` |
 | Host port | **5434** — see *Port deviation* below |
 | Database | `corporate_dev`, owner `gigaide` |
+| Test database | `corporate_test`, owner `gigaide` (Lab 5; created once as `postgres`) |
 | Client | `psql` 14.25 from `C:\Program Files\PostgreSQL\14\bin` (on PATH) |
 | Pool | HikariCP 6.2.1, `maximumPoolSize = 10`, `isAutoCommit = false` |
 
@@ -62,6 +63,7 @@ Provisioning was:
 ```sql
 CREATE ROLE gigaide LOGIN PASSWORD '<password>';
 CREATE DATABASE corporate_dev OWNER gigaide;
+CREATE DATABASE corporate_test OWNER gigaide;   -- Lab 5 integration tests
 ```
 
 All `psql` checks run with `-w` so a missing pgpass entry fails immediately instead of prompting and
@@ -192,6 +194,75 @@ commit. `logs/lab4-api.txt` captures a full run (201 / 201 / 400 / 400 / 404 /
 compilation unit, where `internal` is module-wide. ArchUnit is the lab's stated
 alternative and fails the build on a forbidden import.
 
+## Laboratory 5 — data access, optimistic locking, pool behaviour
+
+| Piece | Code |
+|---|---|
+| HikariCP + Exposed factory | `shared/infrastructure/DatabaseFactory.kt` (`open()` is the test hook) |
+| Repository port | `orders/application/OrderRepository.kt` |
+| Exposed implementation | `orders/infrastructure/ExposedOrderRepository.kt` |
+| `version` column | `orders/infrastructure/Orders.kt`, `orders/domain/Order.kt`, `lab3/schema.sql` |
+| Conflict exception | `OptimisticLockException` in `orders/application/OrderExceptions.kt` |
+| Integration tests | `src/test/kotlin/com/example/orders/{OrderRepositoryIntegrationTest,OptimisticLockingTest}.kt` |
+| Test database helper | `src/test/kotlin/com/example/support/TestDatabase.kt` |
+| Pool load test | `src/test/kotlin/com/example/shared/ConnectionPoolLoadTest.kt` |
+
+The pool is the Lab 1 configuration: HikariCP 6.2.1, `maximumPoolSize = 10`,
+`isAutoCommit = false`, `connectionTimeout = 5_000`. `DatabaseFactory.open(url, user, password)`
+builds the same pool against an explicit target and returns both the Exposed `Database` and the
+`HikariDataSource`, so the tests can read Hikari's MXBean.
+
+### Repository methods
+
+| Method | Behaviour |
+|---|---|
+| `create(order)` | inserts `orders` + `order_items` in one transaction; returns version 0 |
+| `findWithItems(orderId)` | one `orders leftJoin order_items` query, so an empty order still returns |
+| `findById`, `findPendingOrders` | Lab 4 queries, unchanged |
+| `findPendingOlderThan(days)` | `status = 'PENDING' AND created_at < cutoff`, matching `idx_orders_pending_created_at` |
+| `updateStatus(orderId, status)` | `false` when the id does not exist; throws `OptimisticLockException` on a version race |
+| `save(order)` | insert when new, otherwise `UPDATE ... WHERE id = ? AND version = ?` |
+
+Every method owns its `transaction { }`. `OrderService.placeOrder` now calls `create`; `confirmOrder`
+and `cancelOrder` load an aggregate and call `save`, so they inherit the optimistic guard.
+
+`orders.version` is `INTEGER NOT NULL DEFAULT 0`. The canonical schema in `lab3/schema.sql` includes
+it, and Lab 7's `V3__create_orders_and_items.sql` must reproduce the column. An existing database can
+take it without a reset:
+
+```sql
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS version INTEGER NOT NULL DEFAULT 0;
+```
+
+### Integration tests
+
+`TestDatabase` points at `corporate_test` by default (`TEST_DB_URL` overrides it), refuses any database
+whose name does not end in `_test`, applies `lab3/schema.sql` once, then truncates and inserts one
+customer and two products before each test. `gradlew test` now therefore needs `corporate_test` and
+`DB_PASSWORD`:
+
+```powershell
+psql -w -h localhost -p 5434 -U postgres -d postgres -c "CREATE DATABASE corporate_test OWNER gigaide;"
+.\gradlew.bat test
+```
+
+The suite covers create + join, rollback when an item references a missing product (the foreign key
+fails), `updateStatus`, `findPendingOlderThan`, a stale snapshot, and a two-thread race where exactly
+one writer wins. Full output is `logs/lab5-tests.txt`.
+
+### Pool behaviour
+
+`logback.xml` keeps `com.zaxxer.hikari` at DEBUG. `ConnectionPoolLoadTest` runs 100 concurrent
+transactions, each holding a connection for 200 ms, through the 10-connection pool. The captured run
+reported:
+
+```
+lab5 pool: 100 queries in 2863ms, maxActive=10, maxWaiting=62, totalConnections=10
+```
+
+`logs/lab5-pool.txt` is the filtered HikariCP excerpt: pool growth from 1 to 10 connections and the
+housekeeper's `total/10, active, waiting` lines while callers queue.
+
 ## Project layout
 
 ```
@@ -218,7 +289,10 @@ order-app/
     lab2/                    # Lab 2 script + its DSL helpers
   src/test/kotlin/com/example/
     architecture/            # ArchUnit boundary rules
-    orders/                  # OrderService invariants + event delivery
+    orders/                  # service invariants, event delivery, repository integration,
+                             # optimistic locking
+    shared/                  # ConnectionPoolLoadTest
+    support/                 # TestDatabase + fixtures for corporate_test
   src/main/resources/logback.xml
   logs/                      # ignored by git; captured in proof-of-work.zip
 ```
@@ -227,7 +301,7 @@ order-app/
 
 ```powershell
 .\gradlew.bat build          # compile + test
-.\gradlew.bat test           # ArchUnit boundaries + OrderService invariants
+.\gradlew.bat test           # unit tests + Lab 5 integration tests (needs corporate_test)
 .\gradlew.bat run            # Lab 1: connect and print the PostgreSQL version
 .\gradlew.bat lab2           # Lab 2: DSL + DAO + validation + rollback demo
 .\gradlew.bat installDist    # produces build/install/order-app/bin/order-app.bat
@@ -306,6 +380,9 @@ Two stale-state rules learned the hard way:
 | `logs\lab3-queries.txt` | the five reporting queries against the seeded schema |
 | `logs\lab3-explain.txt` | `EXPLAIN (ANALYZE, BUFFERS)` for the same queries |
 | `logs\lab4-api.txt` | live Ktor transcript: 201/201/400/400/404/400 and the delivered `OrderPlaced` |
+| `logs\lab5-tests.txt` | full `gradlew test`: 18 tests, HikariCP and Exposed output included |
+| `logs\lab5-pool.txt` | HikariCP pool excerpt under 100 concurrent transactions |
+| `logs\lab5-api-smoke.txt` | live `POST /api/v1/orders` against `corporate_test`, 201 + `OrderPlaced` |
 
 The GigaIDE screenshots are the one manual deliverable: open the Database tool window, connect to
 `corporate_dev@localhost`, refresh `public`, and capture the schema tree and the two SQL-console queries

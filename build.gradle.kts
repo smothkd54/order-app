@@ -64,4 +64,10 @@ tasks.register<JavaExec>("lab2") {
 
 tasks.test {
     useJUnitPlatform()
+    // Lab 5: keep HikariCP and Exposed output visible in the Gradle run so the
+    // pool behaviour can be captured to logs/lab5-tests.txt.
+    testLogging {
+        showStandardStreams = true
+        events("passed", "failed", "skipped")
+    }
 }

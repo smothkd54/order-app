@@ -19,6 +19,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import java.math.BigDecimal
 import java.time.Instant
+import java.time.temporal.ChronoUnit
 import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -148,6 +149,11 @@ class OrderServiceTest {
     private class InMemoryOrderRepository : OrderRepository {
         private val stored = linkedMapOf<UUID, Order>()
 
+        override fun create(order: Order): Order {
+            stored[order.id] = order
+            return order
+        }
+
         override fun save(order: Order): Order {
             stored[order.id] = order
             return order
@@ -155,7 +161,22 @@ class OrderServiceTest {
 
         override fun findById(id: UUID): Order? = stored[id]
 
+        override fun findWithItems(orderId: UUID): Order? = stored[orderId]
+
         override fun findPendingOrders(): List<Order> =
             stored.values.filter { it.status == OrderStatus.PENDING }
+
+        override fun findPendingOlderThan(days: Long): List<Order> {
+            val cutoff = Instant.now().minus(days, ChronoUnit.DAYS)
+            return stored.values.filter {
+                it.status == OrderStatus.PENDING && it.createdAt.isBefore(cutoff)
+            }
+        }
+
+        override fun updateStatus(orderId: UUID, newStatus: OrderStatus): Boolean {
+            val order = stored[orderId] ?: return false
+            stored[orderId] = order.copy(status = newStatus)
+            return true
+        }
     }
 }

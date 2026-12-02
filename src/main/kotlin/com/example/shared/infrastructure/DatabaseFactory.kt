@@ -4,6 +4,12 @@ import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
 import org.jetbrains.exposed.v1.jdbc.Database
 
+/** The Exposed handle plus the pool behind it, so tests can read Hikari's MXBean. */
+data class DatabaseHandle(
+    val database: Database,
+    val dataSource: HikariDataSource,
+)
+
 /**
  * Owns the HikariCP pool and the Exposed database handle.
  *
@@ -30,12 +36,23 @@ object DatabaseFactory {
 
     fun targetDescription(): String = "$url (user '$user')"
 
-    fun connect(): Database {
+    fun connect(): Database = open(url, user, secret).database
+
+    /**
+     * Lab 5 test hook: the same pool configuration against an explicit target.
+     * [connect] stays the environment-driven entry point used by the app.
+     */
+    fun open(
+        url: String,
+        user: String,
+        password: String,
+        poolName: String = "corporate-pool",
+    ): DatabaseHandle {
         val config = HikariConfig().apply {
             jdbcUrl = url
             username = user
-            password = secret
-            poolName = "corporate-pool"
+            this.password = password
+            this.poolName = poolName
             maximumPoolSize = 10
             minimumIdle = 1
             // Exposed manages transactions; every unit of work commits or rolls back explicitly.
@@ -46,6 +63,6 @@ object DatabaseFactory {
 
         val dataSource = HikariDataSource(config)
         Runtime.getRuntime().addShutdownHook(Thread { dataSource.close() })
-        return Database.connect(dataSource)
+        return DatabaseHandle(Database.connect(dataSource), dataSource)
     }
 }

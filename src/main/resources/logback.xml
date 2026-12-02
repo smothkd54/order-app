@@ -5,7 +5,8 @@
         </encoder>
     </appender>
 
-    <logger name="com.zaxxer.hikari" level="INFO" />
+    <!-- Lab 5: DEBUG shows pool housekeeping and "Connection not available" waits. -->
+    <logger name="com.zaxxer.hikari" level="DEBUG" />
     <!-- Exposed 1.0.0 logs under the literal logger name "Exposed" (SQLLog.kt);
          DEBUG prints every generated statement with its bound parameters. -->
     <logger name="Exposed" level="DEBUG" />

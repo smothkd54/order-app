@@ -36,10 +36,10 @@ class OrderService(
                 unitPrice = prices.priceOf(item.productId),
             )
         }
-        val order = orders.save(
+        val order = orders.create(
             Order(orderId, customerId, OrderStatus.PENDING, Instant.now(), lines)
         )
-        // save() owns its transaction, so by this line the row is committed.
+        // create() owns its transaction, so by this line the row is committed.
         events.publish(OrderPlaced(order.id, customerId))
         return order
     }

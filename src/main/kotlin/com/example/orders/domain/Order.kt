@@ -15,6 +15,8 @@ data class Order(
     val status: OrderStatus,
     val createdAt: Instant,
     val items: List<OrderItem> = emptyList(),
+    /** Lab 5: the row version this aggregate was loaded with. New orders start at 0. */
+    val version: Int = 0,
 ) {
     val total: BigDecimal
         get() = items.fold(BigDecimal.ZERO) { sum, item -> sum + item.lineTotal }
