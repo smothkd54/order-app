@@ -220,7 +220,7 @@ builds the same pool against an explicit target and returns both the Exposed `Da
 | `findWithItems(orderId)` | one `orders leftJoin order_items` query, so an empty order still returns |
 | `findById`, `findPendingOrders` | Lab 4 queries, unchanged |
 | `findPendingOlderThan(days)` | `status = 'PENDING' AND created_at < cutoff`, matching `idx_orders_pending_created_at` |
-| `updateStatus(orderId, status)` | `false` when the id does not exist; throws `OptimisticLockException` on a version race |
+| `updateStatus(orderId, status)` | one atomic `UPDATE`; status and version bump together, so `false` means only that the id does not exist |
 | `save(order)` | insert when new, otherwise `UPDATE ... WHERE id = ? AND version = ?` |
 
 Every method owns its `transaction { }`. `OrderService.placeOrder` now calls `create`; `confirmOrder`
@@ -247,12 +247,23 @@ psql -w -h localhost -p 5434 -U postgres -d postgres -c "CREATE DATABASE corpora
 ```
 
 The suite covers create + join, rollback when an item references a missing product (the foreign key
-fails), `updateStatus`, `findPendingOlderThan`, a stale snapshot, and a two-thread race where exactly
-one writer wins. Full output is `logs/lab5-tests.txt`.
+fails), `updateStatus`, `findPendingOlderThan`, a stale snapshot, a stale snapshot after
+`updateStatus`, and a two-thread race where exactly one writer wins. Full output is
+`logs/lab5-tests.txt`.
+
+| Test class | Tests |
+|---|---:|
+| `ModuleBoundariesTest` | 2 |
+| `OrderServiceTest` | 7 |
+| `OrderRepositoryIntegrationTest` | 6 |
+| `OptimisticLockingTest` | 3 |
+| `ConnectionPoolLoadTest` | 1 |
+| **Total** | **19** |
 
 ### Pool behaviour
 
-`logback.xml` keeps `com.zaxxer.hikari` at DEBUG. `ConnectionPoolLoadTest` runs 100 concurrent
+`src/test/resources/logback-test.xml` keeps `com.zaxxer.hikari` at DEBUG; the main
+`logback.xml` stays at INFO so `gradlew run` and `gradlew lab2` remain quiet. `ConnectionPoolLoadTest` runs 100 concurrent
 transactions, each holding a connection for 200 ms, through the 10-connection pool. The captured run
 reported:
 
@@ -294,6 +305,7 @@ order-app/
     shared/                  # ConnectionPoolLoadTest
     support/                 # TestDatabase + fixtures for corporate_test
   src/main/resources/logback.xml
+  src/test/resources/logback-test.xml   # HikariCP + Exposed DEBUG for tests only
   logs/                      # ignored by git; captured in proof-of-work.zip
 ```
 
@@ -380,9 +392,8 @@ Two stale-state rules learned the hard way:
 | `logs\lab3-queries.txt` | the five reporting queries against the seeded schema |
 | `logs\lab3-explain.txt` | `EXPLAIN (ANALYZE, BUFFERS)` for the same queries |
 | `logs\lab4-api.txt` | live Ktor transcript: 201/201/400/400/404/400 and the delivered `OrderPlaced` |
-| `logs\lab5-tests.txt` | full `gradlew test`: 18 tests, HikariCP and Exposed output included |
+| `logs\lab5-tests.txt` | full `gradlew test`: 19 tests, HikariCP and Exposed output included |
 | `logs\lab5-pool.txt` | HikariCP pool excerpt under 100 concurrent transactions |
-| `logs\lab5-api-smoke.txt` | live `POST /api/v1/orders` against `corporate_test`, 201 + `OrderPlaced` |
 
 The GigaIDE screenshots are the one manual deliverable: open the Database tool window, connect to
 `corporate_dev@localhost`, refresh `public`, and capture the schema tree and the two SQL-console queries
@@ -401,5 +412,6 @@ docker run -d --name pg-corporate -p 5434:5432 -v corporate_pgdata:/var/lib/post
 ## Notes for the following labs
 
 - Exposed **1.0.0** uses `org.jetbrains.exposed.v1.*`; the syllabus snippets are 0.4x/0.5x code.
-- The SQL logger is named **`Exposed`** (not `org.jetbrains.exposed`). `logback.xml` sets it to DEBUG so
-  every generated statement is visible.
+- The SQL logger is named **`Exposed`** (not `org.jetbrains.exposed`).
+  `src/test/resources/logback-test.xml` sets it to DEBUG for tests; `src/main/resources/logback.xml`
+  stays at INFO so Lab 1 and Lab 2 runs keep only application output and HikariCP start/shutdown lines.

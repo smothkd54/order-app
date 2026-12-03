@@ -58,6 +58,26 @@ class OptimisticLockingTest {
     }
 
     @Test
+    fun `save rejects a snapshot made stale by updateStatus`() {
+        val created = repository.create(newOrder())
+        val stale = repository.findWithItems(created.id)
+        assertNotNull(stale)
+
+        assertTrue(repository.updateStatus(created.id, OrderStatus.CONFIRMED))
+
+        val failure = assertFailsWith<OptimisticLockException> {
+            repository.save(stale.copy(status = OrderStatus.CANCELLED))
+        }
+        assertEquals(created.id, failure.orderId)
+        assertEquals(0, failure.expectedVersion)
+
+        val current = repository.findWithItems(created.id)
+        assertNotNull(current)
+        assertEquals(OrderStatus.CONFIRMED, current.status)
+        assertEquals(1, current.version)
+    }
+
+    @Test
     fun `two concurrent writers - exactly one wins`() {
         val created = repository.create(newOrder())
         val barrier = CyclicBarrier(2)

@@ -42,8 +42,8 @@ interface OrderRepository {
     fun findPendingOlderThan(days: Long): List<Order>
 
     /**
-     * Lab 5: raw status update. Returns false when the id does not exist and
-     * throws [OptimisticLockException] when the row changed meanwhile.
+     * Lab 5: raw status update. The status change and version bump are one
+     * atomic statement, so false means only that the id does not exist.
      */
     fun updateStatus(orderId: UUID, newStatus: OrderStatus): Boolean
 }

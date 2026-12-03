@@ -9,6 +9,7 @@ import org.jetbrains.exposed.v1.core.ResultRow
 import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.less
+import org.jetbrains.exposed.v1.core.plus
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.insert
 import org.jetbrains.exposed.v1.jdbc.selectAll
@@ -76,14 +77,15 @@ class ExposedOrderRepository(private val database: Database) : OrderRepository {
 
     override fun updateStatus(orderId: UUID, newStatus: OrderStatus): Boolean =
         transaction(database) {
-            val order = loadWithItems(orderId)
-            when (order) {
-                null -> false
-                else -> {
-                    updateExisting(order, newStatus)
-                    true
-                }
+            // One statement: the row lock makes the status change and version bump
+            // atomic, so zero rows can only mean the id does not exist.
+            val updated = Orders.update({ Orders.id eq orderId }) {
+                it[status] = newStatus
+                // Exposed 1.0 exposes `plus` as a top-level operator; the old
+                // SqlExpressionBuilder receiver is deprecated.
+                it.update(Orders.version, Orders.version + 1)
             }
+            updated > 0
         }
 
     private fun insertOrder(order: Order) {
