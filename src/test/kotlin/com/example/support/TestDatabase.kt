@@ -59,7 +59,7 @@ object TestDatabase {
 
     /** Truncates all four tables and inserts one customer and two products. */
     fun truncateAndLoadFixtures(): Fixtures = transaction(database) {
-        exec("TRUNCATE order_items, orders, products, customers RESTART IDENTITY CASCADE")
+        exec("TRUNCATE audit_log, order_items, orders, products, customers RESTART IDENTITY CASCADE")
 
         val customerId = UUID.fromString("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
         val productA = UUID.fromString("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1")

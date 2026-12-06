@@ -21,6 +21,9 @@ class OrderService(
     private val customers: CustomerLookup,
     private val prices: ProductPrices,
     private val events: InProcessEventBus,
+    // Lab 8: a no-op default keeps the existing service tests unchanged;
+    // the composition root injects ExposedAuditTrail.
+    private val auditTrail: AuditTrail = AuditTrail { },
 ) {
 
     suspend fun placeOrder(customerId: UUID, items: List<NewOrderItem>): Order {
@@ -54,21 +57,37 @@ class OrderService(
      * Lab 6: the HTTP status target is translated into the aggregate's own
      * transitions. PENDING and SHIPPED have no transition on Order, so they are
      * rejected as invalid states rather than written raw.
+     *
+     * Lab 8: [actorId] is the authenticated user from the JWT. When present, the
+     * transition also writes an audit row.
      */
-    fun changeStatus(orderId: UUID, target: OrderStatus): Order = when (target) {
-        OrderStatus.CONFIRMED -> confirmOrder(orderId)
-        OrderStatus.CANCELLED -> cancelOrder(orderId)
+    fun changeStatus(orderId: UUID, target: OrderStatus, actorId: UUID? = null): Order = when (target) {
+        OrderStatus.CONFIRMED -> confirmOrder(orderId, actorId)
+        OrderStatus.CANCELLED -> cancelOrder(orderId, actorId)
         OrderStatus.PENDING, OrderStatus.SHIPPED ->
             throw InvalidOrderStateException("order $orderId cannot be moved to $target")
     }
 
-    fun confirmOrder(orderId: UUID): Order {
+    fun confirmOrder(orderId: UUID, actorId: UUID? = null): Order {
         val order = orders.findById(orderId) ?: throw OrderNotFoundException(orderId)
-        return orders.save(order.confirm())
+        val saved = orders.save(order.confirm())
+        recordAudit(actorId, ACTION_CONFIRMED, orderId)
+        return saved
     }
 
-    fun cancelOrder(orderId: UUID): Order {
+    fun cancelOrder(orderId: UUID, actorId: UUID? = null): Order {
         val order = orders.findById(orderId) ?: throw OrderNotFoundException(orderId)
-        return orders.save(order.cancel())
+        val saved = orders.save(order.cancel())
+        recordAudit(actorId, ACTION_CANCELLED, orderId)
+        return saved
+    }
+
+    private fun recordAudit(actorId: UUID?, action: String, orderId: UUID) {
+        if (actorId != null) auditTrail.record(StatusChangeAudit(actorId, action, orderId))
+    }
+
+    private companion object {
+        const val ACTION_CONFIRMED = "ORDER_CONFIRMED"
+        const val ACTION_CANCELLED = "ORDER_CANCELLED"
     }
 }

@@ -43,7 +43,11 @@ dependencies {
     implementation("io.ktor:ktor-server-netty:3.4.4")
     implementation("io.ktor:ktor-server-content-negotiation:3.4.4")
     implementation("io.ktor:ktor-server-status-pages:3.4.4")
+    implementation("io.ktor:ktor-server-auth:3.4.4")
+    implementation("io.ktor:ktor-server-auth-jwt:3.4.4")
     implementation("io.ktor:ktor-serialization-kotlinx-json:3.4.4")
+    // Lab 8: BCrypt password hashes. The V8 seed uses the same algorithm.
+    implementation("at.favre.lib:bcrypt:0.10.2")
     // Exactly the version built with Kotlin 2.3.20; 1.12+ needs stdlib 2.4.10.
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.11.0")
 

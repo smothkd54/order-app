@@ -1,4 +1,4 @@
-# Order Management — Laboratories 1–7
+# Order Management — Laboratories 1–8
 
 Kotlin + Exposed + PostgreSQL baseline for the *Corporate Application Development with Kotlin and SQL* course.
 This project is the starting point for all ten laboratory works.
@@ -290,7 +290,7 @@ housekeeper's `total/10, active, waiting` lines while callers queue.
 | Validation | `api/Validation.kt` — canonical 8-4-4-4-12 UUID check and the create-order rules |
 | Use cases | `OrderService.getOrder`, `listOrders`, `changeStatus` |
 | Queries | `ExposedOrderRepository.findByStatus`, optimistic `save` |
-| HTTP deliverable | `http/lab6-orders.http` — 14 requests with `client.test` assertions |
+| HTTP deliverable | `http/lab6-orders.http` — 14 order cases with `client.test` assertions (plus login/setup) |
 | Reflection | `docs/lab6-reflection.md` — Ktor versus Spring Boot |
 
 Routes stay thin: they validate the HTTP shape, then call a use case. They never touch the
@@ -340,7 +340,9 @@ docker run --rm -v "${PWD}:/workdir" -w /workdir `
   jetbrains/intellij-http-client -D http/lab6-orders.http
 ```
 
-Captured result: **15 requests (14 lab cases + setup), 0 failed tests**. The two paths the file
+Captured result: **16 requests (14 lab cases + login + setup), 0 failed tests**. After Lab 8 the
+file starts with a login and sends the admin token on every order request; the order contract is
+unchanged. The two paths the file
 does not exercise were checked live: holding `SELECT ... FOR UPDATE` in a second session and
 firing two PUTs yielded one `200` and one `409 (expected version 0)`, and renaming `orders`
 temporarily turned `GET /api/v1/orders` into `500 {"error":"internal error"}` with the full trace
@@ -391,6 +393,74 @@ Verification:
 compares `CREATE INDEX CONCURRENTLY` with a naive `ALTER TABLE` and explains the forward-rollback
 choice.
 
+## Laboratory 8 — JWT authentication, RBAC and audit logging
+
+Two more migrations extend the history:
+
+| Version | File | Change |
+|---|---|---|
+| V8 | `V8__create_users.sql` | `users` (unique username, role check `ADMIN`/`CLERK`) and two BCrypt-seeded accounts |
+| V9 | `V9__create_audit_log.sql` | `audit_log` (user, action, order, timestamp) + `idx_audit_log_order_id` |
+
+Seeded accounts are `admin` / `admin123` (ADMIN) and `clerk` / `clerk123` (CLERK). Only the
+BCrypt hashes are stored. `audit_log` has no foreign keys on purpose: an audit entry must survive
+the deletion of its user or order.
+
+| Piece | Code |
+|---|---|
+| Login + token | `security/AuthService.kt`, `security/JwtService.kt`, `POST /api/v1/auth/login` |
+| Password hashing | `security/PasswordHasher.kt` — `at.favre.lib:bcrypt` cost 10 |
+| Accounts | `security/Users.kt`, `security/ExposedUserRepository.kt`, V8 seed |
+| Authentication | Ktor `Authentication` + `jwt("auth-jwt")` in `api/Routes.kt` |
+| Current user | `security/UserPrincipal.kt` — `userId`, `username`, `role` |
+| Authorization | `Role.canCancelOrders`, checked in the status route |
+| Audit | `orders/application/AuditTrail.kt`, `ExposedAuditTrail`, `orders/infrastructure/AuditLog.kt` |
+| HTTP deliverable | `http/lab8-security.http` — 14 requests with `client.test` assertions |
+| Report | `docs/lab8-security.md` |
+
+Every `/api/v1/orders` route is inside `authenticate("auth-jwt")`. The login route and
+`POST /api/v1/customers` stay public; see the note at the end of this file. A token carries
+`userId`, `username` and `role`, plus issuer `corporate-api`, audience `corporate-clients` and a
+one-hour expiry. The secret comes from `JWT_SECRET`; the in-code fallback is for local runs only.
+
+| Operation | ADMIN | CLERK |
+|---|---|---|
+| Create / read orders | yes | yes |
+| Confirm (`PUT … {"status":"CONFIRMED"}`) | yes | yes |
+| Cancel (`PUT … {"status":"CANCELLED"}`) | yes | **403** |
+| Delete | no DELETE route exists | no DELETE route exists |
+
+`OrderService` records `ORDER_CONFIRMED` / `ORDER_CANCELLED` through the `AuditTrail` port, using
+the user id from the JWT rather than the request body. Blocked requests never reach the service,
+so a `403` or a domain `409` writes no audit row.
+
+Verification:
+
+- `gradlew test`: **38 tests, 0 failures**. `AuthServiceTest` (7) verifies the seeded hashes,
+  claim mapping, the one-hour lifetime, expired and tampered tokens, and the role flag;
+  `AuditTrailIntegrationTest` (3) covers confirm, cancel and one row per transition.
+- `http/lab8-security.http`: **14 requests, 0 failed tests** against a scratch `corporate_demo`
+  database — both logins, wrong password, missing/expired/malformed token, admin and clerk
+  creation, clerk confirm, two clerk cancels (`403`), admin cancel, an impossible `SHIPPED`
+  transition (`409`), and a read.
+- The run left exactly two audit rows: `clerk ORDER_CONFIRMED` and `admin ORDER_CANCELLED`.
+
+Run the HTTP file against a scratch database so the Lab 3 counts stay intact:
+
+```powershell
+psql -U postgres -d postgres -c "CREATE DATABASE corporate_demo OWNER gigaide;"
+.\gradlew.bat flywayMigrate -PflywayUrl=jdbc:postgresql://localhost:5434/corporate_demo
+psql -U gigaide -d corporate_demo -f lab3/seed.sql
+$env:DB_URL = "jdbc:postgresql://localhost:5434/corporate_demo"
+$env:DB_PASSWORD = "<from pgpass>"        # plus JWT_SECRET in a real deployment
+.\gradlew.bat installDist
+java -cp "build/install/order-app/lib/*" com.example.api.ApplicationKt
+
+docker run --rm --add-host=host.docker.internal:host-gateway `
+  -v "${PWD}:/workdir" -w /workdir `
+  jetbrains/intellij-http-client -D http/lab8-security.http
+```
+
 ## Project layout
 
 ```
@@ -402,12 +472,14 @@ order-app/
   RUN-LAB2.cmd
   scripts/run-lab.cmd
   lab3/                      # schema.sql, seed.sql, queries.sql, explain.sql
-  db/migration/              # Flyway V1..V7
+  db/migration/              # Flyway V1..V9
   flyway.conf                # session-level PostgreSQL advisory lock for V5
   http/lab6-orders.http      # Lab 6 REST deliverable, runnable with the ijhttp CLI
+  http/lab8-security.http    # Lab 8 login, 401/403/409 scenarios
   docs/lab4-boundaries.md
   docs/lab6-reflection.md
   docs/lab7-migrations.md
+  docs/lab8-security.md
   src/main/kotlin/com/example/
     Main.kt                  # Lab 1: SELECT version(), SELECT 1
     shared/infrastructure/   # DatabaseFactory (Hikari + Exposed)
@@ -416,14 +488,17 @@ order-app/
     customers/application/   # CustomerRepository, CustomerService
     customers/infrastructure/# Customers, CustomerEntity, repositories, subscriber
     orders/domain/           # Product, Order, OrderItem, OrderStatus
-    orders/application/      # OrderRepository, OrderService, ports
-    orders/infrastructure/   # tables, ExposedOrderRepository, ExposedProductPrices
+    orders/application/      # OrderRepository, OrderService, ports, AuditTrail
+    orders/infrastructure/   # tables, ExposedOrderRepository, ExposedProductPrices,
+                             # ExposedAuditTrail
+    security/                # User, Role, Users table, AuthService, JwtService, BCrypt
     api/                     # DTOs, routes, CustomerLookupAdapter, composition root
     lab2/                    # Lab 2 script + its DSL helpers
   src/test/kotlin/com/example/
     architecture/            # ArchUnit boundary rules
     orders/                  # service invariants, event delivery, repository integration,
-                             # optimistic locking
+                             # optimistic locking, audit trail
+    security/                # login, token lifetime, expired/tampered tokens, roles
     shared/                  # ConnectionPoolLoadTest
     support/                 # TestDatabase + fixtures for corporate_test
   src/main/resources/logback.xml
@@ -435,9 +510,9 @@ order-app/
 
 ```powershell
 .\gradlew.bat build          # compile + test
-.\gradlew.bat test           # full suite (28) against corporate_test
-.\gradlew.bat flywayMigrate  # Lab 7: apply db/migration to corporate_dev
-.\gradlew.bat flywayInfo     # Lab 7: show applied and pending versions
+.\gradlew.bat test           # full suite (38) against corporate_test
+.\gradlew.bat flywayMigrate  # Lab 7/8: apply db/migration to corporate_dev
+.\gradlew.bat flywayInfo     # show applied and pending versions
 .\gradlew.bat run            # Lab 1: connect and print the PostgreSQL version
 .\gradlew.bat lab2           # Lab 2: DSL + DAO + validation + rollback demo
 .\gradlew.bat installDist    # produces build/install/order-app/bin/order-app.bat
@@ -518,8 +593,12 @@ Two stale-state rules learned the hard way:
 | `logs\lab4-api.txt` | live Ktor transcript: 201/201/400/400/404/400 and the delivered `OrderPlaced` |
 | `logs\lab5-tests.txt` | full `gradlew test` at Lab 5: 19 tests, HikariCP and Exposed output included |
 | `logs\lab5-pool.txt` | HikariCP pool excerpt under 100 concurrent transactions |
+| `logs\lab6-http.txt` | `lab6-orders.http` re-run after Lab 8: 16 requests, 0 failed tests |
 | `logs\lab7-flyway.txt` | `gradlew flywayInfo` against `corporate_dev`: versions 1–7 applied |
 | `logs\lab7-history.txt` | `flyway_schema_history`: seven rows, all `success = t` |
+| `logs\lab8-flyway.txt` | `gradlew flywayInfo` after Lab 8: versions 1–9 applied |
+| `logs\lab8-http.txt` | `lab8-security.http` through the JetBrains CLI: 14 requests, 0 failed tests |
+| `logs\lab8-audit.txt` | `audit_log` after the run: clerk confirm + admin cancel, no rows from 403/409 |
 
 The GigaIDE screenshots are the one manual deliverable: open the Database tool window, connect to
 `corporate_dev@localhost`, refresh `public`, and capture the schema tree and the two SQL-console queries
@@ -537,10 +616,14 @@ docker run -d --name pg-corporate -p 5434:5432 -v corporate_pgdata:/var/lib/post
 
 ## Notes for the following labs
 
-- Flyway migrations are **append-only**. Lab 8 adds `V8__create_users.sql`; never edit V1–V7 after
-  they have been applied, or `flywayValidate` fails on the checksum.
+- Flyway migrations are **append-only**. Lab 9 must add `V10__…`; never edit V1–V9 after they have
+  been applied, or `flywayValidate` fails on the checksum.
 - `CREATE INDEX CONCURRENTLY` needs both `executeInTransaction=false` in its `.sql.conf` and
   `flyway.postgresql.transactional.lock=false` in `flyway.conf`.
+- Lab 8 tokens are HMAC-SHA256 with a one-hour expiry and no refresh token. A real deployment sets
+  `JWT_SECRET`; the in-code fallback is for local runs.
+- `POST /api/v1/customers` is still public because Lab 8 only asks to protect the order routes.
+  Wrapping it in `authenticate("auth-jwt")` is a one-line change if that is wanted later.
 - Exposed **1.0.0** uses `org.jetbrains.exposed.v1.*`; the syllabus snippets are 0.4x/0.5x code.
 - The SQL logger is named **`Exposed`** (not `org.jetbrains.exposed`).
   `src/test/resources/logback-test.xml` sets it to DEBUG for tests; `src/main/resources/logback.xml`

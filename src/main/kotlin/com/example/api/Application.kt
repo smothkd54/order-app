@@ -4,8 +4,13 @@ import com.example.customers.application.CustomerService
 import com.example.customers.infrastructure.CustomerSubscriber
 import com.example.customers.infrastructure.ExposedCustomerRepository
 import com.example.orders.application.OrderService
+import com.example.orders.infrastructure.ExposedAuditTrail
 import com.example.orders.infrastructure.ExposedOrderRepository
 import com.example.orders.infrastructure.ExposedProductPrices
+import com.example.security.AuthService
+import com.example.security.BcryptPasswordHasher
+import com.example.security.ExposedUserRepository
+import com.example.security.JwtService
 import com.example.shared.events.InProcessEventBus
 import com.example.shared.infrastructure.DatabaseFactory
 import io.ktor.server.engine.embeddedServer
@@ -33,6 +38,20 @@ fun main() {
         customers = CustomerLookupAdapter(customerService),
         prices = ExposedProductPrices(database),
         events = events,
+        auditTrail = ExposedAuditTrail(database),
+    )
+
+    // Lab 8: the HMAC secret is deployment configuration. The fallback exists
+    // only so the lab runs locally; production must set JWT_SECRET.
+    val jwtService = JwtService(
+        secret = System.getenv("JWT_SECRET") ?: "lab8-dev-secret-change-me-32-bytes-min",
+        issuer = System.getenv("JWT_ISSUER") ?: "corporate-api",
+        audience = System.getenv("JWT_AUDIENCE") ?: "corporate-clients",
+    )
+    val authService = AuthService(
+        users = ExposedUserRepository(database),
+        passwords = BcryptPasswordHasher(),
+        tokens = jwtService,
     )
 
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -44,6 +63,6 @@ fun main() {
 
     println("Listening on http://localhost:8080")
     embeddedServer(Netty, port = 8080) {
-        module(customerService, orderService)
+        module(customerService, orderService, authService, jwtService)
     }.start(wait = true)
 }

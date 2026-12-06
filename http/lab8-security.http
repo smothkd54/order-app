@@ -1,0 +1,267 @@
+# Laboratory 8 - JWT authentication, RBAC and audit logging
+#
+# Run against a scratch database so the Lab 3 numbers stay intact:
+#   psql -U postgres -c "CREATE DATABASE corporate_demo OWNER gigaide;"
+#   .\gradlew.bat flywayMigrate -PflywayUrl=jdbc:postgresql://localhost:5434/corporate_demo
+#   psql -U gigaide -d corporate_demo -f lab3/seed.sql
+#   $env:DB_URL = "jdbc:postgresql://localhost:5434/corporate_demo"
+#   $env:DB_PASSWORD = "<from pgpass>"
+#   .\gradlew.bat installDist
+#   java -cp "build/install/order-app/lib/*" com.example.api.ApplicationKt
+#
+# Then run this file with the JetBrains HTTP client, or with Docker:
+#   docker run --rm --add-host=host.docker.internal:host-gateway \
+#     -v "${PWD}:/workdir" -w /workdir \
+#     jetbrains/intellij-http-client -D http/lab8-security.http
+#
+# `-D` makes the CLI treat localhost as host.docker.internal, so the container
+# can reach the server running on the host.
+#
+# Seeded accounts (local lab only): admin/admin123 (ADMIN), clerk/clerk123 (CLERK).
+# The expired token was signed with the default JWT_SECRET and expired an hour ago.
+#
+# Expected status codes
+#   200  login, confirm, admin cancel, read
+#   201  admin/clerk create an order
+#   401  wrong password, no token, invalid token, expired token
+#   403  CLERK tries to cancel
+#   409  SHIPPED target on a CANCELLED order (domain rule, not RBAC)
+#
+# After the run, audit_log must contain exactly two rows:
+#   ORDER_CONFIRMED by clerk, ORDER_CANCELLED by admin.
+
+@baseUrl = http://localhost:8080
+@customerId = 11111111-1111-4111-8111-111111111111
+@productId = 22222222-2222-4222-8222-222222222201
+@expiredToken = eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJjb3Jwb3JhdGUtYXBpIiwiYXVkIjoiY29ycG9yYXRlLWNsaWVudHMiLCJpYXQiOjE3OTY1MjkxOTUsImV4cCI6MTc5NjUzMjc5NSwidXNlcklkIjoiYTAwMDAwMDAtMDAwMC00MDAwLTgwMDAtMDAwMDAwMDAwMDAxIiwidXNlcm5hbWUiOiJhZG1pbiIsInJvbGUiOiJBRE1JTiJ9.B9mMuh74vJe-BViQn5PCIzN2baQYbi-NzkcJj9GU8aI
+
+### 1. Login as admin
+# expect 200
+# { "token": "<jwt>" }
+POST {{baseUrl}}/api/v1/auth/login
+Content-Type: application/json
+
+{
+  "username": "admin",
+  "password": "admin123"
+}
+
+> {%
+    client.test("200 OK", function () {
+        client.assert(response.status === 200, "expected 200, got " + response.status);
+    });
+    client.global.set("adminToken", response.body.token);
+%}
+
+### 2. Login as clerk
+# expect 200
+POST {{baseUrl}}/api/v1/auth/login
+Content-Type: application/json
+
+{
+  "username": "clerk",
+  "password": "clerk123"
+}
+
+> {%
+    client.test("200 OK", function () {
+        client.assert(response.status === 200, "expected 200, got " + response.status);
+    });
+    client.global.set("clerkToken", response.body.token);
+%}
+
+### 3. Wrong password is rejected
+# expect 401
+# { "error": "invalid username or password" }
+POST {{baseUrl}}/api/v1/auth/login
+Content-Type: application/json
+
+{
+  "username": "admin",
+  "password": "wrong-password"
+}
+
+> {%
+    client.test("401 Unauthorized", function () {
+        client.assert(response.status === 401, "expected 401, got " + response.status);
+    });
+%}
+
+### 4. Orders require a token
+# expect 401
+# { "error": "missing or invalid token" }
+GET {{baseUrl}}/api/v1/orders
+
+> {%
+    client.test("401 Unauthorized", function () {
+        client.assert(response.status === 401, "expected 401, got " + response.status);
+    });
+%}
+
+### 5. An expired token is rejected
+# expect 401
+GET {{baseUrl}}/api/v1/orders
+Authorization: Bearer {{expiredToken}}
+
+> {%
+    client.test("401 Unauthorized", function () {
+        client.assert(response.status === 401, "expected 401, got " + response.status);
+    });
+%}
+
+### 6. A malformed token is rejected
+# expect 401
+GET {{baseUrl}}/api/v1/orders
+Authorization: Bearer not.a.jwt
+
+> {%
+    client.test("401 Unauthorized", function () {
+        client.assert(response.status === 401, "expected 401, got " + response.status);
+    });
+%}
+
+### 7. Admin creates an order
+# expect 201
+# {
+#   "id": "<uuid>", "customerId": "<customerId>", "status": "PENDING",
+#   "total": "129.00", "items": [ { "productId": "<productId>", "quantity": 1, "unitPrice": "129.00" } ]
+# }
+POST {{baseUrl}}/api/v1/orders
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "customerId": "{{customerId}}",
+  "items": [ { "productId": "{{productId}}", "quantity": 1 } ]
+}
+
+> {%
+    client.test("201 Created", function () {
+        client.assert(response.status === 201, "expected 201, got " + response.status);
+    });
+    client.test("starts PENDING with catalogue price", function () {
+        client.assert(response.body.status === "PENDING", "unexpected status " + response.body.status);
+        client.assert(response.body.total === "129.00", "unexpected total " + response.body.total);
+    });
+    client.global.set("adminOrderId", response.body.id);
+%}
+
+### 8. Clerk creates an order (allowed)
+# expect 201
+POST {{baseUrl}}/api/v1/orders
+Authorization: Bearer {{clerkToken}}
+Content-Type: application/json
+
+{
+  "customerId": "{{customerId}}",
+  "items": [ { "productId": "{{productId}}", "quantity": 1 } ]
+}
+
+> {%
+    client.test("201 Created", function () {
+        client.assert(response.status === 201, "expected 201, got " + response.status);
+    });
+    client.global.set("clerkOrderId", response.body.id);
+%}
+
+### 9. Clerk cannot cancel an order
+# expect 403
+# { "error": "role CLERK cannot cancel orders" }
+PUT {{baseUrl}}/api/v1/orders/{{adminOrderId}}/status
+Authorization: Bearer {{clerkToken}}
+Content-Type: application/json
+
+{
+  "status": "CANCELLED"
+}
+
+> {%
+    client.test("403 Forbidden", function () {
+        client.assert(response.status === 403, "expected 403, got " + response.status);
+    });
+%}
+
+### 10. Clerk can confirm an order
+# expect 200, status CONFIRMED
+PUT {{baseUrl}}/api/v1/orders/{{clerkOrderId}}/status
+Authorization: Bearer {{clerkToken}}
+Content-Type: application/json
+
+{
+  "status": "CONFIRMED"
+}
+
+> {%
+    client.test("200 OK", function () {
+        client.assert(response.status === 200, "expected 200, got " + response.status);
+    });
+    client.test("CONFIRMED", function () {
+        client.assert(response.body.status === "CONFIRMED", "unexpected status " + response.body.status);
+    });
+%}
+
+### 11. Clerk still cannot cancel after confirming
+# expect 403
+PUT {{baseUrl}}/api/v1/orders/{{clerkOrderId}}/status
+Authorization: Bearer {{clerkToken}}
+Content-Type: application/json
+
+{
+  "status": "CANCELLED"
+}
+
+> {%
+    client.test("403 Forbidden", function () {
+        client.assert(response.status === 403, "expected 403, got " + response.status);
+    });
+%}
+
+### 12. Admin can cancel
+# expect 200, status CANCELLED
+PUT {{baseUrl}}/api/v1/orders/{{adminOrderId}}/status
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "status": "CANCELLED"
+}
+
+> {%
+    client.test("200 OK", function () {
+        client.assert(response.status === 200, "expected 200, got " + response.status);
+    });
+    client.test("CANCELLED", function () {
+        client.assert(response.body.status === "CANCELLED", "unexpected status " + response.body.status);
+    });
+%}
+
+### 13. Domain rules still reject an impossible transition
+# SHIPPED is not a legal target, and the order is already CANCELLED anyway.
+# expect 409
+PUT {{baseUrl}}/api/v1/orders/{{adminOrderId}}/status
+Authorization: Bearer {{adminToken}}
+Content-Type: application/json
+
+{
+  "status": "SHIPPED"
+}
+
+> {%
+    client.test("409 Conflict", function () {
+        client.assert(response.status === 409, "expected 409, got " + response.status);
+    });
+%}
+
+### 14. Read the cancelled order
+# expect 200, status CANCELLED
+GET {{baseUrl}}/api/v1/orders/{{adminOrderId}}
+Authorization: Bearer {{adminToken}}
+
+> {%
+    client.test("200 OK", function () {
+        client.assert(response.status === 200, "expected 200, got " + response.status);
+    });
+    client.test("CANCELLED", function () {
+        client.assert(response.body.status === "CANCELLED", "unexpected status " + response.body.status);
+    });
+%}

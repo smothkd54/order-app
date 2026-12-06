@@ -1,14 +1,19 @@
 # Laboratory 6 - order API requests and expected responses
 #
-# Start the app with DB_URL pointing at corporate_test:
-#   $env:DB_URL = "jdbc:postgresql://localhost:5434/corporate_test"
+# Lab 8 adds JWT authentication to every /api/v1/orders route, so this file now
+# logs in as the seeded admin first. The order contract itself is unchanged.
+#
+# Start the app against a seeded scratch database (the Lab 8 recipe):
+#   psql -U postgres -c "CREATE DATABASE corporate_demo OWNER gigaide;"
+#   .\gradlew.bat flywayMigrate -PflywayUrl=jdbc:postgresql://localhost:5434/corporate_demo
+#   psql -U gigaide -d corporate_demo -f lab3/seed.sql
+#   $env:DB_URL = "jdbc:postgresql://localhost:5434/corporate_demo"
 #   $env:DB_PASSWORD = "<from pgpass>"
 #   .\gradlew.bat installDist
 #   java -cp "build/install/order-app/lib/*" com.example.api.ApplicationKt
 #
-# The app defaults to corporate_dev. If you run this file against corporate_dev,
-# re-run lab3/schema.sql and lab3/seed.sql before capturing any Laboratory 3
-# results, because every created order changes the Lab 3 query outputs.
+# Using a scratch database keeps corporate_dev's Lab 3 numbers intact, because
+# every created or cancelled order changes the Lab 3 query outputs.
 #
 # Expected status codes
 #   201  POST /api/v1/orders (valid)
@@ -27,6 +32,24 @@
 @baseUrl = http://localhost:8080
 @productId = 22222222-2222-4222-8222-222222222201
 @customerEmail = lab6-{{$timestamp}}@example.com
+
+### Setup - login as admin
+# Lab 8: the order routes require a bearer token; the customer route is still public.
+# expect 200
+POST {{baseUrl}}/api/v1/auth/login
+Content-Type: application/json
+
+{
+  "username": "admin",
+  "password": "admin123"
+}
+
+> {%
+    client.test("200 OK", function () {
+        client.assert(response.status === 200, "expected 200, got " + response.status);
+    });
+    client.global.set("adminToken", response.body.token);
+%}
 
 ### Setup - register a customer
 # expect 201
@@ -66,6 +89,7 @@ Content-Type: application/json
 #   ]
 # }
 POST {{baseUrl}}/api/v1/orders
+Authorization: Bearer {{adminToken}}
 Content-Type: application/json
 
 {
@@ -91,6 +115,7 @@ Content-Type: application/json
 #   "details": ["items must not be empty"]
 # }
 POST {{baseUrl}}/api/v1/orders
+Authorization: Bearer {{adminToken}}
 Content-Type: application/json
 
 {
@@ -116,6 +141,7 @@ Content-Type: application/json
 #   "items": [ ... ]
 # }
 GET {{baseUrl}}/api/v1/orders/{{orderId}}
+Authorization: Bearer {{adminToken}}
 
 > {%
     client.test("200 OK", function () {
@@ -134,6 +160,7 @@ GET {{baseUrl}}/api/v1/orders/{{orderId}}
 #   "items": [ ... ]
 # }
 POST {{baseUrl}}/api/v1/orders
+Authorization: Bearer {{adminToken}}
 Content-Type: application/json
 
 {
@@ -160,6 +187,7 @@ Content-Type: application/json
 #   "items": [ ... ]
 # }
 PUT {{baseUrl}}/api/v1/orders/{{cancelOrderId}}/status
+Authorization: Bearer {{adminToken}}
 Content-Type: application/json
 
 {
@@ -179,6 +207,7 @@ Content-Type: application/json
 #   "error": "order <cancelOrderId> is CANCELLED and can only be confirmed from PENDING"
 # }
 PUT {{baseUrl}}/api/v1/orders/{{cancelOrderId}}/status
+Authorization: Bearer {{adminToken}}
 Content-Type: application/json
 
 {
@@ -197,6 +226,7 @@ Content-Type: application/json
 #   "error": "order 00000000-0000-4000-8000-000000000000 not found"
 # }
 GET {{baseUrl}}/api/v1/orders/00000000-0000-4000-8000-000000000000
+Authorization: Bearer {{adminToken}}
 
 > {%
     client.test("404 Not Found", function () {
@@ -217,6 +247,7 @@ GET {{baseUrl}}/api/v1/orders/00000000-0000-4000-8000-000000000000
 # ]
 # Newest first (created_at DESC), then id ASC.
 GET {{baseUrl}}/api/v1/orders?status=PENDING
+Authorization: Bearer {{adminToken}}
 
 > {%
     client.test("200 OK", function () {
@@ -235,6 +266,7 @@ GET {{baseUrl}}/api/v1/orders?status=PENDING
 # }
 # The filter is case-sensitive: only the enum names are valid.
 GET {{baseUrl}}/api/v1/orders?status=pending
+Authorization: Bearer {{adminToken}}
 
 > {%
     client.test("400 Bad Request", function () {
@@ -248,6 +280,7 @@ GET {{baseUrl}}/api/v1/orders?status=pending
 #   "error": "status must be one of PENDING, CONFIRMED, SHIPPED, CANCELLED"
 # }
 GET {{baseUrl}}/api/v1/orders?status=
+Authorization: Bearer {{adminToken}}
 
 > {%
     client.test("400 Bad Request", function () {
@@ -261,6 +294,7 @@ GET {{baseUrl}}/api/v1/orders?status=
 #   "error": "order <orderId> cannot be moved to PENDING"
 # }
 PUT {{baseUrl}}/api/v1/orders/{{orderId}}/status
+Authorization: Bearer {{adminToken}}
 Content-Type: application/json
 
 {
@@ -279,6 +313,7 @@ Content-Type: application/json
 #   "error": "order <orderId> cannot be moved to SHIPPED"
 # }
 PUT {{baseUrl}}/api/v1/orders/{{orderId}}/status
+Authorization: Bearer {{adminToken}}
 Content-Type: application/json
 
 {
@@ -297,6 +332,7 @@ Content-Type: application/json
 #   "error": "Failed to convert request body to class com.example.api.UpdateOrderStatusRequest"
 # }
 PUT {{baseUrl}}/api/v1/orders/{{orderId}}/status
+Authorization: Bearer {{adminToken}}
 Content-Type: application/json
 
 {
@@ -315,6 +351,7 @@ Content-Type: application/json
 #   "error": "Failed to convert request body to class com.example.api.CreateOrderRequest"
 # }
 POST {{baseUrl}}/api/v1/orders
+Authorization: Bearer {{adminToken}}
 Content-Type: application/json
 
 { "customerId": "{{customerId}}", "items": [

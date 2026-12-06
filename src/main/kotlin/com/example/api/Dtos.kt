@@ -25,6 +25,12 @@ data class CreateOrderRequest(val customerId: String, val items: List<OrderItemR
 data class UpdateOrderStatusRequest(val status: String)
 
 @Serializable
+data class LoginRequest(val username: String, val password: String)
+
+@Serializable
+data class LoginResponse(val token: String)
+
+@Serializable
 data class OrderItemResponse(val productId: String, val quantity: Int, val unitPrice: String)
 
 /**

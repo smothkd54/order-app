@@ -39,7 +39,7 @@
 --   psql -w -h localhost -p 5434 -U gigaide -d corporate_dev -v ON_ERROR_STOP=1 -f lab3/schema.sql
 -- ============================================================
 
-DROP TABLE IF EXISTS order_items, orders, products, customers CASCADE;
+DROP TABLE IF EXISTS audit_log, users, order_items, orders, products, customers CASCADE;
 
 -- ------------------------------------------------------------
 -- customers
@@ -125,6 +125,38 @@ CREATE INDEX idx_products_attributes
 -- Lab 7: V5 builds this one CONCURRENTLY in production; a test reset can
 -- use the plain form because no readers are attached.
 CREATE INDEX idx_customers_loyalty ON customers (loyalty_points);
+
+-- ------------------------------------------------------------
+-- Lab 8: accounts and audit trail (mirrors V8 and V9)
+--
+-- Passwords are BCrypt hashes of admin123 / clerk123. The seed is
+-- what the login endpoint and the security .http file use.
+-- ------------------------------------------------------------
+CREATE TABLE users (
+    id            UUID         PRIMARY KEY DEFAULT gen_random_uuid(),
+    username      VARCHAR(100) NOT NULL,
+    password_hash VARCHAR(100) NOT NULL,
+    role          VARCHAR(20)  NOT NULL,
+    created_at    TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT users_username_unique UNIQUE (username),
+    CONSTRAINT users_role_check CHECK (role IN ('ADMIN', 'CLERK'))
+);
+
+INSERT INTO users (id, username, password_hash, role) VALUES
+    ('a0000000-0000-4000-8000-000000000001', 'admin',
+     '$2a$10$CAvr.QYgkA11Cg59KaQVf.gnxaeANcX5yfgwJDp6YSpzYShmB8LPa', 'ADMIN'),
+    ('a0000000-0000-4000-8000-000000000002', 'clerk',
+     '$2a$10$sFeOLG49SXF7E8dt4ZuPq.kDbKBzEjhsnT5dnXNG4orwtq23.dOBi', 'CLERK');
+
+CREATE TABLE audit_log (
+    id          UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id     UUID        NOT NULL,
+    action      VARCHAR(50) NOT NULL,
+    order_id    UUID        NOT NULL,
+    occurred_at TIMESTAMP   NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX idx_audit_log_order_id ON audit_log (order_id);
 
 ANALYZE customers;
 ANALYZE products;
