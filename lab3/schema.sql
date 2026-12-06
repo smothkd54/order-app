@@ -49,6 +49,9 @@ CREATE TABLE customers (
     name       VARCHAR(200) NOT NULL,
     email      VARCHAR(255) NOT NULL,
     created_at TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    -- Lab 7: added by V5__add_loyalty_points.sql; kept here so a test reset
+    -- produces the same shape as a migrated database.
+    loyalty_points INTEGER  NOT NULL DEFAULT 0,
     CONSTRAINT customers_email_unique UNIQUE (email)
 );
 
@@ -118,6 +121,10 @@ CREATE INDEX idx_orders_pending_created_at
 -- GIN index for the JSONB containment operator (@>).
 CREATE INDEX idx_products_attributes
     ON products USING gin (attributes);
+
+-- Lab 7: V5 builds this one CONCURRENTLY in production; a test reset can
+-- use the plain form because no readers are attached.
+CREATE INDEX idx_customers_loyalty ON customers (loyalty_points);
 
 ANALYZE customers;
 ANALYZE products;

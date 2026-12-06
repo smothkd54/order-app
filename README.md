@@ -1,4 +1,4 @@
-# Order Management — Laboratories 1–6
+# Order Management — Laboratories 1–7
 
 Kotlin + Exposed + PostgreSQL baseline for the *Corporate Application Development with Kotlin and SQL* course.
 This project is the starting point for all ten laboratory works.
@@ -346,6 +346,51 @@ firing two PUTs yielded one `200` and one `409 (expected version 0)`, and renami
 temporarily turned `GET /api/v1/orders` into `500 {"error":"internal error"}` with the full trace
 in the log. Both checks are repeatable without code changes.
 
+## Laboratory 7 — versioned migrations with Flyway
+
+`db/migration` holds seven versioned SQL files. V1–V4 are the baseline that reproduces the Lab 3
+schema, V5 evolves it, and V6/V7 demonstrate a rollback expressed as forward migrations:
+
+| Version | File | Change |
+|---|---|---|
+| V1 | `V1__create_customers.sql` | `customers` + unique email |
+| V2 | `V2__create_products.sql` | `products` with JSONB `attributes` |
+| V3 | `V3__create_orders_and_items.sql` | `orders` (status check, `version`) and `order_items` (quantity check, FKs) |
+| V4 | `V4__add_indexes.sql` | the four reporting indexes, including the partial pending index |
+| V5 | `V5__add_loyalty_points.sql` | `customers.loyalty_points` (default 0) + `idx_customers_loyalty` |
+| V6 | `V6__add_temporary_column.sql` | throwaway `temp_column` |
+| V7 | `V7__remove_temporary_column.sql` | drops `temp_column` |
+
+The plugin and connection settings live in `build.gradle.kts`; the database module is on the
+buildscript classpath because Flyway 10 loads database types from that classloader. `flyway.conf`
+sets `flyway.postgresql.transactional.lock=false`: V5 runs `CREATE INDEX CONCURRENTLY` with
+`executeInTransaction=false`, and Flyway's default transactional advisory lock would otherwise
+leave a transaction open and make the concurrent build wait for itself forever.
+
+```powershell
+.\gradlew.bat flywayMigrate        # corporate_dev, port 5434
+.\gradlew.bat flywayInfo
+.\gradlew.bat flywayMigrate -PflywayUrl=jdbc:postgresql://localhost:5434/corporate_fresh
+```
+
+The default URL is `corporate_dev` on **5434** (this machine's port, not the syllabus's 5432).
+`-PflywayUrl` / `-PflywayUser` override it, as do `FLYWAY_*` and `DB_*` environment variables;
+`DB_PASSWORD` supplies the password.
+
+Verification:
+
+- `corporate_fresh` (created empty): `flyway_schema_history` has seven rows, versions 1–7,
+  `success = t`; `customers` ends with `loyalty_points` and no `temp_column`.
+- `corporate_dev`: migrated from empty the same way after a `TEMPLATE` backup. The Lab 3 data was
+  restored from a data-only `pg_dump` afterwards, so it still holds 5 customers / 10 products /
+  20 orders / 40 items, the top-customer revenue figures match `logs/lab3-queries.txt`, every
+  customer has `loyalty_points = 0`, and `flyway_schema_history` has all seven versions.
+
+`lab3/schema.sql` stays in the repository because `TestDatabase` still uses it to reset
+`corporate_test`; it now mirrors V5 by including `loyalty_points`. `docs/lab7-migrations.md`
+compares `CREATE INDEX CONCURRENTLY` with a naive `ALTER TABLE` and explains the forward-rollback
+choice.
+
 ## Project layout
 
 ```
@@ -357,9 +402,12 @@ order-app/
   RUN-LAB2.cmd
   scripts/run-lab.cmd
   lab3/                      # schema.sql, seed.sql, queries.sql, explain.sql
+  db/migration/              # Flyway V1..V7
+  flyway.conf                # session-level PostgreSQL advisory lock for V5
   http/lab6-orders.http      # Lab 6 REST deliverable, runnable with the ijhttp CLI
   docs/lab4-boundaries.md
   docs/lab6-reflection.md
+  docs/lab7-migrations.md
   src/main/kotlin/com/example/
     Main.kt                  # Lab 1: SELECT version(), SELECT 1
     shared/infrastructure/   # DatabaseFactory (Hikari + Exposed)
@@ -388,6 +436,8 @@ order-app/
 ```powershell
 .\gradlew.bat build          # compile + test
 .\gradlew.bat test           # full suite (28) against corporate_test
+.\gradlew.bat flywayMigrate  # Lab 7: apply db/migration to corporate_dev
+.\gradlew.bat flywayInfo     # Lab 7: show applied and pending versions
 .\gradlew.bat run            # Lab 1: connect and print the PostgreSQL version
 .\gradlew.bat lab2           # Lab 2: DSL + DAO + validation + rollback demo
 .\gradlew.bat installDist    # produces build/install/order-app/bin/order-app.bat
@@ -468,6 +518,8 @@ Two stale-state rules learned the hard way:
 | `logs\lab4-api.txt` | live Ktor transcript: 201/201/400/400/404/400 and the delivered `OrderPlaced` |
 | `logs\lab5-tests.txt` | full `gradlew test` at Lab 5: 19 tests, HikariCP and Exposed output included |
 | `logs\lab5-pool.txt` | HikariCP pool excerpt under 100 concurrent transactions |
+| `logs\lab7-flyway.txt` | `gradlew flywayInfo` against `corporate_dev`: versions 1–7 applied |
+| `logs\lab7-history.txt` | `flyway_schema_history`: seven rows, all `success = t` |
 
 The GigaIDE screenshots are the one manual deliverable: open the Database tool window, connect to
 `corporate_dev@localhost`, refresh `public`, and capture the schema tree and the two SQL-console queries
@@ -485,6 +537,10 @@ docker run -d --name pg-corporate -p 5434:5432 -v corporate_pgdata:/var/lib/post
 
 ## Notes for the following labs
 
+- Flyway migrations are **append-only**. Lab 8 adds `V8__create_users.sql`; never edit V1–V7 after
+  they have been applied, or `flywayValidate` fails on the checksum.
+- `CREATE INDEX CONCURRENTLY` needs both `executeInTransaction=false` in its `.sql.conf` and
+  `flyway.postgresql.transactional.lock=false` in `flyway.conf`.
 - Exposed **1.0.0** uses `org.jetbrains.exposed.v1.*`; the syllabus snippets are 0.4x/0.5x code.
 - The SQL logger is named **`Exposed`** (not `org.jetbrains.exposed`).
   `src/test/resources/logback-test.xml` sets it to DEBUG for tests; `src/main/resources/logback.xml`

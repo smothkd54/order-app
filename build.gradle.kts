@@ -1,8 +1,21 @@
+buildscript {
+    repositories {
+        mavenCentral()
+    }
+    dependencies {
+        // Flyway 10 loads database types from the buildscript classloader. The
+        // plugin itself only brings flyway-core, so the PostgreSQL module must be
+        // visible here or flywayMigrate fails with "No database found to handle".
+        classpath("org.flywaydb:flyway-database-postgresql:10.22.0")
+    }
+}
+
 plugins {
     kotlin("jvm") version "2.3.20"
     // Must match the Kotlin compiler version exactly.
     kotlin("plugin.serialization") version "2.3.20"
     application
+    id("org.flywaydb.flyway") version "10.22.0"
 }
 
 group = "com.example"
@@ -70,4 +83,28 @@ tasks.test {
         showStandardStreams = true
         events("passed", "failed", "skipped")
     }
+}
+
+// Laboratory 7: Flyway runs against the canonical dev database by default.
+// Override per invocation with -PflywayUrl / -PflywayUser, or the FLYWAY_* /
+// DB_* environment variables. The default is corporate_dev, never the test DB.
+val flywayUrl = (findProperty("flywayUrl") as String?)
+    ?: System.getenv("FLYWAY_URL")
+    ?: System.getenv("DB_URL")
+    ?: "jdbc:postgresql://localhost:5434/corporate_dev"
+val flywayUser = (findProperty("flywayUser") as String?)
+    ?: System.getenv("FLYWAY_USER")
+    ?: System.getenv("DB_USER")
+    ?: "gigaide"
+val flywayPassword = (findProperty("flywayPassword") as String?)
+    ?: System.getenv("FLYWAY_PASSWORD")
+    ?: System.getenv("DB_PASSWORD")
+    ?: ""
+
+flyway {
+    url = flywayUrl
+    user = flywayUser
+    password = flywayPassword
+    // The deliverable is a top-level db/migration directory, not resources.
+    locations = arrayOf("filesystem:${projectDir}/db/migration")
 }
