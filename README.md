@@ -1,4 +1,4 @@
-# Order Management — Laboratories 1–5
+# Order Management — Laboratories 1–6
 
 Kotlin + Exposed + PostgreSQL baseline for the *Corporate Application Development with Kotlin and SQL* course.
 This project is the starting point for all ten laboratory works.
@@ -15,7 +15,7 @@ This project is the starting point for all ten laboratory works.
 | Service | `postgresql-x64-14`, `StartType = Automatic` |
 | Host port | **5434** — see *Port deviation* below |
 | Database | `corporate_dev`, owner `gigaide` |
-| Test database | `corporate_test`, owner `gigaide` (Lab 5; created once as `postgres`) |
+| Test database | `corporate_test`, owner `gigaide` (Labs 5–6; created once as `postgres`) |
 | Client | `psql` 14.25 from `C:\Program Files\PostgreSQL\14\bin` (on PATH) |
 | Pool | HikariCP 6.2.1, `maximumPoolSize = 10`, `isAutoCommit = false` |
 
@@ -249,16 +249,23 @@ psql -w -h localhost -p 5434 -U postgres -d postgres -c "CREATE DATABASE corpora
 The suite covers create + join, rollback when an item references a missing product (the foreign key
 fails), `updateStatus`, `findPendingOlderThan`, a stale snapshot, a stale snapshot after
 `updateStatus`, and a two-thread race where exactly one writer wins. Full output is
-`logs/lab5-tests.txt`.
+`logs/lab5-tests.txt`. Lab 6's `PUT /api/v1/orders/{id}/status` goes through
+`confirmOrder`/`cancelOrder`, so two concurrent PUTs produce one 200 and one 409.
 
 | Test class | Tests |
 |---|---:|
 | `ModuleBoundariesTest` | 2 |
-| `OrderServiceTest` | 7 |
-| `OrderRepositoryIntegrationTest` | 6 |
+| `OrderServiceTest` | 11 |
+| `OrderRepositoryIntegrationTest` | 7 |
 | `OptimisticLockingTest` | 3 |
+| `CreateOrderValidationTest` | 3 |
+| `OrderResponseSerializationTest` | 1 |
 | `ConnectionPoolLoadTest` | 1 |
-| **Total** | **19** |
+| **Total** | **28** |
+
+`CreateOrderValidationTest` covers the Lab 6 request rules and `OrderResponseSerializationTest`
+pins `total` to a JSON string. The table is the state after Lab 6; `logs/lab5-tests.txt` is the
+Lab 5 capture and therefore shows the earlier 19.
 
 ### Pool behaviour
 
@@ -274,6 +281,71 @@ lab5 pool: 100 queries in 2863ms, maxActive=10, maxWaiting=62, totalConnections=
 `logs/lab5-pool.txt` is the filtered HikariCP excerpt: pool growth from 1 to 10 connections and the
 housekeeper's `total/10, active, waiting` lines while callers queue.
 
+## Laboratory 6 — REST order API
+
+| Piece | Code |
+|---|---|
+| Routes | `api/Routes.kt` — `GET /api/v1/orders`, `GET /api/v1/orders/{id}`, `POST /api/v1/orders`, `PUT /api/v1/orders/{id}/status` |
+| DTOs | `api/Dtos.kt` — `OrderResponse`, `ErrorResponse`, `BigDecimalStringSerializer` |
+| Validation | `api/Validation.kt` — canonical 8-4-4-4-12 UUID check and the create-order rules |
+| Use cases | `OrderService.getOrder`, `listOrders`, `changeStatus` |
+| Queries | `ExposedOrderRepository.findByStatus`, optimistic `save` |
+| HTTP deliverable | `http/lab6-orders.http` — 14 requests with `client.test` assertions |
+| Reflection | `docs/lab6-reflection.md` — Ktor versus Spring Boot |
+
+Routes stay thin: they validate the HTTP shape, then call a use case. They never touch the
+repository or a table, and they never write a status directly — `changeStatus` loads the aggregate
+and calls `confirm()`/`cancel()`, so the domain decides which transitions are legal.
+
+### Contract
+
+| Case | Result |
+|---|---|
+| `GET /orders` | `200`, every order, `created_at DESC` then `id ASC`; there is no pagination |
+| `GET /orders?status=PENDING` | `200`, filtered; the value must exactly match one of `PENDING`, `CONFIRMED`, `SHIPPED`, `CANCELLED` |
+| `GET /orders?status=pending` or `?status=` | `400`; the filter is case-sensitive and an empty value is not "all" |
+| `GET /orders/{id}` | `200`; `400` if the id is not a canonical UUID; `404` if it does not exist |
+| `POST /orders` | `201`; `400` lists every validation problem at once; `404` for an unknown customer or product |
+| `PUT /orders/{id}/status` | `200` with the updated order |
+| `PUT` target `PENDING` or `SHIPPED` | `409`; those are not transitions the aggregate exposes |
+| `PUT` target `CONFIRMED` | only from `PENDING` and only when the order has items |
+| `PUT` target `CANCELLED` | from `PENDING` or `CONFIRMED`; `SHIPPED` and `CANCELLED` are terminal |
+| Stale version (two concurrent PUTs) | one `200`, one `409` with `was modified concurrently (expected version N)` |
+| Unexpected failure | `500 {"error":"internal error"}`; the stack trace stays in the server log |
+
+There is no `DELETE`: cancelling is a status transition, not a row removal. `PUT` (rather than
+`PATCH`) is the verb the lab prescribes. `total` and `unitPrice` are JSON **strings**
+(`"129.00"`) so the decimal scale survives; a JSON number would invite a double on the client.
+Error bodies are `{"error": "...", "details": [...]}`; `details` is populated only for the
+multi-error create validation.
+
+### Running the API
+
+`gradlew run` still runs Lab 1's `MainKt`. The server entry point is `ApplicationKt`, and Lab 6
+should point at `corporate_test` so the `HTTP` file can create rows without disturbing the Lab 3
+dataset:
+
+```powershell
+$env:DB_URL = "jdbc:postgresql://localhost:5434/corporate_test"
+.\gradlew.bat installDist
+java -cp "build/install/order-app/lib/*" com.example.api.ApplicationKt
+```
+
+GigaIDE 2026.1 does not bundle JetBrains' HTTP Client plugin, and the Marketplace build targets
+platform `252.*` while GigaIDE is `261.*`, so the `.http` file has no Run icon there. The official
+CLI drives the same file, including its assertions:
+
+```powershell
+docker run --rm -v "${PWD}:/workdir" -w /workdir `
+  jetbrains/intellij-http-client -D http/lab6-orders.http
+```
+
+Captured result: **15 requests (14 lab cases + setup), 0 failed tests**. The two paths the file
+does not exercise were checked live: holding `SELECT ... FOR UPDATE` in a second session and
+firing two PUTs yielded one `200` and one `409 (expected version 0)`, and renaming `orders`
+temporarily turned `GET /api/v1/orders` into `500 {"error":"internal error"}` with the full trace
+in the log. Both checks are repeatable without code changes.
+
 ## Project layout
 
 ```
@@ -285,7 +357,9 @@ order-app/
   RUN-LAB2.cmd
   scripts/run-lab.cmd
   lab3/                      # schema.sql, seed.sql, queries.sql, explain.sql
+  http/lab6-orders.http      # Lab 6 REST deliverable, runnable with the ijhttp CLI
   docs/lab4-boundaries.md
+  docs/lab6-reflection.md
   src/main/kotlin/com/example/
     Main.kt                  # Lab 1: SELECT version(), SELECT 1
     shared/infrastructure/   # DatabaseFactory (Hikari + Exposed)
@@ -313,7 +387,7 @@ order-app/
 
 ```powershell
 .\gradlew.bat build          # compile + test
-.\gradlew.bat test           # unit tests + Lab 5 integration tests (needs corporate_test)
+.\gradlew.bat test           # full suite (28) against corporate_test
 .\gradlew.bat run            # Lab 1: connect and print the PostgreSQL version
 .\gradlew.bat lab2           # Lab 2: DSL + DAO + validation + rollback demo
 .\gradlew.bat installDist    # produces build/install/order-app/bin/order-app.bat
@@ -392,7 +466,7 @@ Two stale-state rules learned the hard way:
 | `logs\lab3-queries.txt` | the five reporting queries against the seeded schema |
 | `logs\lab3-explain.txt` | `EXPLAIN (ANALYZE, BUFFERS)` for the same queries |
 | `logs\lab4-api.txt` | live Ktor transcript: 201/201/400/400/404/400 and the delivered `OrderPlaced` |
-| `logs\lab5-tests.txt` | full `gradlew test`: 19 tests, HikariCP and Exposed output included |
+| `logs\lab5-tests.txt` | full `gradlew test` at Lab 5: 19 tests, HikariCP and Exposed output included |
 | `logs\lab5-pool.txt` | HikariCP pool excerpt under 100 concurrent transactions |
 
 The GigaIDE screenshots are the one manual deliverable: open the Database tool window, connect to

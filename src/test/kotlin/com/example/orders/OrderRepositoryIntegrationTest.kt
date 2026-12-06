@@ -107,6 +107,34 @@ class OrderRepositoryIntegrationTest {
         assertEquals(listOf(oldPending.id), result.map { it.id })
     }
 
+    @Test
+    fun `findByStatus filters and returns newest first`() {
+        val olderPending = repository.create(
+            order(createdAt = Instant.parse("2026-01-01T00:00:00Z"))
+        )
+        val newerConfirmed = repository.create(
+            order(
+                status = OrderStatus.CONFIRMED,
+                createdAt = Instant.parse("2026-02-01T00:00:00Z"),
+            )
+        )
+        val cancelled = repository.create(
+            order(
+                status = OrderStatus.CANCELLED,
+                createdAt = Instant.parse("2025-12-01T00:00:00Z"),
+            )
+        )
+
+        assertEquals(
+            listOf(newerConfirmed.id),
+            repository.findByStatus(OrderStatus.CONFIRMED).map { it.id },
+        )
+        assertEquals(
+            listOf(newerConfirmed.id, olderPending.id, cancelled.id),
+            repository.findByStatus(null).map { it.id },
+        )
+    }
+
     private fun order(
         items: List<Pair<UUID, Int>> = listOf(fixtures.productA to 1),
         status: OrderStatus = OrderStatus.PENDING,

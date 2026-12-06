@@ -38,6 +38,12 @@ interface OrderRepository {
 
     fun findPendingOrders(): List<Order>
 
+    /**
+     * Lab 6: every order when [status] is null, otherwise only that status.
+     * Newest first (`created_at DESC`, then `id ASC`) so list responses are stable.
+     */
+    fun findByStatus(status: OrderStatus?): List<Order>
+
     /** Lab 5: PENDING orders older than [days], served by the partial index. */
     fun findPendingOlderThan(days: Long): List<Order>
 

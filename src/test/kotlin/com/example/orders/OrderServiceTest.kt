@@ -3,6 +3,7 @@ package com.example.orders
 import com.example.orders.application.CustomerLookup
 import com.example.orders.application.CustomerNotFoundException
 import com.example.orders.application.NewOrderItem
+import com.example.orders.application.OrderNotFoundException
 import com.example.orders.application.OrderRepository
 import com.example.orders.application.OrderService
 import com.example.orders.application.ProductPrices
@@ -146,6 +147,46 @@ class OrderServiceTest {
         collector.cancel()
     }
 
+    @Test
+    fun `getOrder throws when the id does not exist`() {
+        assertFailsWith<OrderNotFoundException> {
+            service().getOrder(UUID.randomUUID())
+        }
+    }
+
+    @Test
+    fun `changeStatus confirms a pending order`() {
+        val repository = InMemoryOrderRepository()
+        val order = repository.save(orderWith(OrderStatus.PENDING))
+
+        val updated = service(repository).changeStatus(order.id, OrderStatus.CONFIRMED)
+
+        assertEquals(OrderStatus.CONFIRMED, updated.status)
+    }
+
+    @Test
+    fun `changeStatus cancels a pending order`() {
+        val repository = InMemoryOrderRepository()
+        val order = repository.save(orderWith(OrderStatus.PENDING))
+
+        val updated = service(repository).changeStatus(order.id, OrderStatus.CANCELLED)
+
+        assertEquals(OrderStatus.CANCELLED, updated.status)
+    }
+
+    @Test
+    fun `changeStatus rejects targets the domain cannot reach`() {
+        val repository = InMemoryOrderRepository()
+        val order = repository.save(orderWith(OrderStatus.PENDING))
+        val service = service(repository)
+
+        for (target in listOf(OrderStatus.PENDING, OrderStatus.SHIPPED)) {
+            assertFailsWith<InvalidOrderStateException> {
+                service.changeStatus(order.id, target)
+            }
+        }
+    }
+
     private class InMemoryOrderRepository : OrderRepository {
         private val stored = linkedMapOf<UUID, Order>()
 
@@ -165,6 +206,11 @@ class OrderServiceTest {
 
         override fun findPendingOrders(): List<Order> =
             stored.values.filter { it.status == OrderStatus.PENDING }
+
+        override fun findByStatus(status: OrderStatus?): List<Order> =
+            stored.values
+                .filter { status == null || it.status == status }
+                .sortedWith(compareByDescending<Order> { it.createdAt }.thenBy { it.id })
 
         override fun findPendingOlderThan(days: Long): List<Order> {
             val cutoff = Instant.now().minus(days, ChronoUnit.DAYS)

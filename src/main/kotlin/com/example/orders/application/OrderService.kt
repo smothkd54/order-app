@@ -1,5 +1,6 @@
 package com.example.orders.application
 
+import com.example.orders.domain.InvalidOrderStateException
 import com.example.orders.domain.Order
 import com.example.orders.domain.OrderItem
 import com.example.orders.domain.OrderStatus
@@ -42,6 +43,23 @@ class OrderService(
         // create() owns its transaction, so by this line the row is committed.
         events.publish(OrderPlaced(order.id, customerId))
         return order
+    }
+
+    fun getOrder(orderId: UUID): Order =
+        orders.findWithItems(orderId) ?: throw OrderNotFoundException(orderId)
+
+    fun listOrders(status: OrderStatus?): List<Order> = orders.findByStatus(status)
+
+    /**
+     * Lab 6: the HTTP status target is translated into the aggregate's own
+     * transitions. PENDING and SHIPPED have no transition on Order, so they are
+     * rejected as invalid states rather than written raw.
+     */
+    fun changeStatus(orderId: UUID, target: OrderStatus): Order = when (target) {
+        OrderStatus.CONFIRMED -> confirmOrder(orderId)
+        OrderStatus.CANCELLED -> cancelOrder(orderId)
+        OrderStatus.PENDING, OrderStatus.SHIPPED ->
+            throw InvalidOrderStateException("order $orderId cannot be moved to $target")
     }
 
     fun confirmOrder(orderId: UUID): Order {

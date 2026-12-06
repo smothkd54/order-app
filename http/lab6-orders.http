@@ -1,0 +1,326 @@
+# Laboratory 6 - order API requests and expected responses
+#
+# Start the app with DB_URL pointing at corporate_test:
+#   $env:DB_URL = "jdbc:postgresql://localhost:5434/corporate_test"
+#   $env:DB_PASSWORD = "<from pgpass>"
+#   .\gradlew.bat installDist
+#   java -cp "build/install/order-app/lib/*" com.example.api.ApplicationKt
+#
+# The app defaults to corporate_dev. If you run this file against corporate_dev,
+# re-run lab3/schema.sql and lab3/seed.sql before capturing any Laboratory 3
+# results, because every created order changes the Lab 3 query outputs.
+#
+# Expected status codes
+#   201  POST /api/v1/orders (valid)
+#   400  malformed JSON; missing status field; empty items; quantity <= 0;
+#        invalid customer UUID (strict 8-4-4-4-12); ?status=pending; ?status=
+#   404  GET /api/v1/orders/{unknown}
+#   409  confirm a cancelled order; confirm an already confirmed order;
+#        PUT target PENDING or SHIPPED; concurrent PUT (OptimisticLockException)
+#   500  unexpected failure, sanitised (not exercised here)
+#
+# GET /api/v1/orders returns every order, created_at DESC then id ASC.
+# There is no pagination.
+#
+# OptimisticLockException -> 409 is not exercised by this file.
+
+@baseUrl = http://localhost:8080
+@productId = 22222222-2222-4222-8222-222222222201
+@customerEmail = lab6-{{$timestamp}}@example.com
+
+### Setup - register a customer
+# expect 201
+# {
+#   "id": "<uuid>",
+#   "name": "Lab 6 Probe",
+#   "email": "lab6-<timestamp>@example.com"
+# }
+POST {{baseUrl}}/api/v1/customers
+Content-Type: application/json
+
+{
+  "name": "Lab 6 Probe",
+  "email": "{{customerEmail}}"
+}
+
+> {%
+    client.test("201 Created", function () {
+        client.assert(response.status === 201, "expected 201, got " + response.status);
+    });
+    client.global.set("customerId", response.body.id);
+%}
+
+### 1. Create a valid order
+# expect 201
+# {
+#   "id": "<uuid>",
+#   "customerId": "<customerId>",
+#   "status": "PENDING",
+#   "total": "129.00",
+#   "items": [
+#     {
+#       "productId": "22222222-2222-4222-8222-222222222201",
+#       "quantity": 1,
+#       "unitPrice": "129.00"
+#     }
+#   ]
+# }
+POST {{baseUrl}}/api/v1/orders
+Content-Type: application/json
+
+{
+  "customerId": "{{customerId}}",
+  "items": [
+    { "productId": "{{productId}}", "quantity": 1 }
+  ]
+}
+
+> {%
+    client.test("201 Created", function () {
+        client.assert(response.status === 201, "expected 201, got " + response.status);
+        client.assert(response.body.status === "PENDING", "expected PENDING");
+        client.assert(typeof response.body.total === "string", "total must stay a JSON string");
+    });
+    client.global.set("orderId", response.body.id);
+%}
+
+### 2. Create an order with an empty item list
+# expect 400
+# {
+#   "error": "validation failed",
+#   "details": ["items must not be empty"]
+# }
+POST {{baseUrl}}/api/v1/orders
+Content-Type: application/json
+
+{
+  "customerId": "{{customerId}}",
+  "items": []
+}
+
+> {%
+    client.test("400 Bad Request", function () {
+        client.assert(response.status === 400, "expected 400, got " + response.status);
+        client.assert(response.body.details.length === 1, "expected one detail");
+        client.assert(response.body.details[0] === "items must not be empty", "wrong detail");
+    });
+%}
+
+### 3. Retrieve the created order
+# expect 200
+# {
+#   "id": "<orderId>",
+#   "customerId": "<customerId>",
+#   "status": "PENDING",
+#   "total": "129.00",
+#   "items": [ ... ]
+# }
+GET {{baseUrl}}/api/v1/orders/{{orderId}}
+
+> {%
+    client.test("200 OK", function () {
+        client.assert(response.status === 200, "expected 200, got " + response.status);
+        client.assert(response.body.id === client.global.get("orderId"), "wrong order");
+    });
+%}
+
+### 4. Create a second order for the cancellation flow
+# expect 201
+# {
+#   "id": "<cancelOrderId>",
+#   "customerId": "<customerId>",
+#   "status": "PENDING",
+#   "total": "258.00",
+#   "items": [ ... ]
+# }
+POST {{baseUrl}}/api/v1/orders
+Content-Type: application/json
+
+{
+  "customerId": "{{customerId}}",
+  "items": [
+    { "productId": "{{productId}}", "quantity": 2 }
+  ]
+}
+
+> {%
+    client.test("201 Created", function () {
+        client.assert(response.status === 201, "expected 201, got " + response.status);
+    });
+    client.global.set("cancelOrderId", response.body.id);
+%}
+
+### 5. Cancel the second order
+# expect 200
+# {
+#   "id": "<cancelOrderId>",
+#   "customerId": "<customerId>",
+#   "status": "CANCELLED",
+#   "total": "258.00",
+#   "items": [ ... ]
+# }
+PUT {{baseUrl}}/api/v1/orders/{{cancelOrderId}}/status
+Content-Type: application/json
+
+{
+  "status": "CANCELLED"
+}
+
+> {%
+    client.test("200 OK", function () {
+        client.assert(response.status === 200, "expected 200, got " + response.status);
+        client.assert(response.body.status === "CANCELLED", "status did not change");
+    });
+%}
+
+### 6. Confirm the cancelled order
+# expect 409
+# {
+#   "error": "order <cancelOrderId> is CANCELLED and can only be confirmed from PENDING"
+# }
+PUT {{baseUrl}}/api/v1/orders/{{cancelOrderId}}/status
+Content-Type: application/json
+
+{
+  "status": "CONFIRMED"
+}
+
+> {%
+    client.test("409 Conflict", function () {
+        client.assert(response.status === 409, "expected 409, got " + response.status);
+    });
+%}
+
+### 7. Retrieve an unknown order
+# expect 404
+# {
+#   "error": "order 00000000-0000-4000-8000-000000000000 not found"
+# }
+GET {{baseUrl}}/api/v1/orders/00000000-0000-4000-8000-000000000000
+
+> {%
+    client.test("404 Not Found", function () {
+        client.assert(response.status === 404, "expected 404, got " + response.status);
+    });
+%}
+
+### 8. Filter by status
+# expect 200
+# [
+#   {
+#     "id": "<uuid>",
+#     "customerId": "<uuid>",
+#     "status": "PENDING",
+#     "total": "129.00",
+#     "items": [ ... ]
+#   }
+# ]
+# Newest first (created_at DESC), then id ASC.
+GET {{baseUrl}}/api/v1/orders?status=PENDING
+
+> {%
+    client.test("200 OK", function () {
+        client.assert(response.status === 200, "expected 200, got " + response.status);
+        client.assert(Array.isArray(response.body), "expected an array");
+        response.body.forEach(function (order) {
+            client.assert(order.status === "PENDING", "filter leaked " + order.status);
+        });
+    });
+%}
+
+### 9. Lowercase status is not accepted
+# expect 400
+# {
+#   "error": "status must be one of PENDING, CONFIRMED, SHIPPED, CANCELLED"
+# }
+# The filter is case-sensitive: only the enum names are valid.
+GET {{baseUrl}}/api/v1/orders?status=pending
+
+> {%
+    client.test("400 Bad Request", function () {
+        client.assert(response.status === 400, "expected 400, got " + response.status);
+    });
+%}
+
+### 10. Empty status is a value, not "all"
+# expect 400
+# {
+#   "error": "status must be one of PENDING, CONFIRMED, SHIPPED, CANCELLED"
+# }
+GET {{baseUrl}}/api/v1/orders?status=
+
+> {%
+    client.test("400 Bad Request", function () {
+        client.assert(response.status === 400, "expected 400, got " + response.status);
+    });
+%}
+
+### 11. PUT cannot target PENDING
+# expect 409
+# {
+#   "error": "order <orderId> cannot be moved to PENDING"
+# }
+PUT {{baseUrl}}/api/v1/orders/{{orderId}}/status
+Content-Type: application/json
+
+{
+  "status": "PENDING"
+}
+
+> {%
+    client.test("409 Conflict", function () {
+        client.assert(response.status === 409, "expected 409, got " + response.status);
+    });
+%}
+
+### 12. PUT cannot target SHIPPED
+# expect 409
+# {
+#   "error": "order <orderId> cannot be moved to SHIPPED"
+# }
+PUT {{baseUrl}}/api/v1/orders/{{orderId}}/status
+Content-Type: application/json
+
+{
+  "status": "SHIPPED"
+}
+
+> {%
+    client.test("409 Conflict", function () {
+        client.assert(response.status === 409, "expected 409, got " + response.status);
+    });
+%}
+
+### 13. PUT body without a status field
+# expect 400
+# {
+#   "error": "Failed to convert request body to class com.example.api.UpdateOrderStatusRequest"
+# }
+PUT {{baseUrl}}/api/v1/orders/{{orderId}}/status
+Content-Type: application/json
+
+{
+  "note": "no status here"
+}
+
+> {%
+    client.test("400 Bad Request", function () {
+        client.assert(response.status === 400, "expected 400, got " + response.status);
+    });
+%}
+
+### 14. Malformed JSON body
+# expect 400
+# {
+#   "error": "Failed to convert request body to class com.example.api.CreateOrderRequest"
+# }
+POST {{baseUrl}}/api/v1/orders
+Content-Type: application/json
+
+{ "customerId": "{{customerId}}", "items": [
+
+> {%
+    client.test("400 Bad Request", function () {
+        client.assert(response.status === 400, "expected 400, got " + response.status);
+    });
+%}

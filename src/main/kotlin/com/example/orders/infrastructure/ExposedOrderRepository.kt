@@ -6,6 +6,7 @@ import com.example.orders.domain.Order
 import com.example.orders.domain.OrderItem
 import com.example.orders.domain.OrderStatus
 import org.jetbrains.exposed.v1.core.ResultRow
+import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.less
@@ -61,6 +62,14 @@ class ExposedOrderRepository(private val database: Database) : OrderRepository {
         Orders.selectAll()
             .where { Orders.status eq OrderStatus.PENDING }
             .orderBy(Orders.createdAt)
+            .map { row -> row.toOrder(loadItems(row[Orders.id])) }
+    }
+
+    override fun findByStatus(status: OrderStatus?): List<Order> = transaction(database) {
+        val base = Orders.selectAll()
+        val filtered = if (status == null) base else base.where { Orders.status eq status }
+        filtered
+            .orderBy(Orders.createdAt to SortOrder.DESC, Orders.id to SortOrder.ASC)
             .map { row -> row.toOrder(loadItems(row[Orders.id])) }
     }
 
