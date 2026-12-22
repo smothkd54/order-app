@@ -54,6 +54,15 @@ dependencies {
     testImplementation(kotlin("test"))
     testImplementation("com.tngtech.archunit:archunit-junit5:1.5.1")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
+
+    // Lab 9: HTTP-level tests and a disposable PostgreSQL for integration tests.
+    testImplementation("io.ktor:ktor-server-test-host:3.4.4")
+    testImplementation("org.testcontainers:testcontainers:1.21.4")
+    testImplementation("org.testcontainers:postgresql:1.21.4")
+    testImplementation("org.testcontainers:junit-jupiter:1.21.4")
+    // Flyway 10 in the test runtime: the Gradle plugin classpath is not visible here.
+    testImplementation("org.flywaydb:flyway-core:10.22.0")
+    testImplementation("org.flywaydb:flyway-database-postgresql:10.22.0")
 }
 
 java {

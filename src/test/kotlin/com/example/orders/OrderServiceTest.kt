@@ -4,7 +4,6 @@ import com.example.orders.application.CustomerLookup
 import com.example.orders.application.CustomerNotFoundException
 import com.example.orders.application.NewOrderItem
 import com.example.orders.application.OrderNotFoundException
-import com.example.orders.application.OrderRepository
 import com.example.orders.application.OrderService
 import com.example.orders.application.ProductPrices
 import com.example.orders.domain.InvalidOrderStateException
@@ -13,6 +12,7 @@ import com.example.orders.domain.OrderItem
 import com.example.orders.domain.OrderStatus
 import com.example.shared.events.InProcessEventBus
 import com.example.shared.events.OrderPlaced
+import com.example.support.InMemoryOrderRepository
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.launch
@@ -20,7 +20,6 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeout
 import java.math.BigDecimal
 import java.time.Instant
-import java.time.temporal.ChronoUnit
 import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -184,45 +183,6 @@ class OrderServiceTest {
             assertFailsWith<InvalidOrderStateException> {
                 service.changeStatus(order.id, target)
             }
-        }
-    }
-
-    private class InMemoryOrderRepository : OrderRepository {
-        private val stored = linkedMapOf<UUID, Order>()
-
-        override fun create(order: Order): Order {
-            stored[order.id] = order
-            return order
-        }
-
-        override fun save(order: Order): Order {
-            stored[order.id] = order
-            return order
-        }
-
-        override fun findById(id: UUID): Order? = stored[id]
-
-        override fun findWithItems(orderId: UUID): Order? = stored[orderId]
-
-        override fun findPendingOrders(): List<Order> =
-            stored.values.filter { it.status == OrderStatus.PENDING }
-
-        override fun findByStatus(status: OrderStatus?): List<Order> =
-            stored.values
-                .filter { status == null || it.status == status }
-                .sortedWith(compareByDescending<Order> { it.createdAt }.thenBy { it.id })
-
-        override fun findPendingOlderThan(days: Long): List<Order> {
-            val cutoff = Instant.now().minus(days, ChronoUnit.DAYS)
-            return stored.values.filter {
-                it.status == OrderStatus.PENDING && it.createdAt.isBefore(cutoff)
-            }
-        }
-
-        override fun updateStatus(orderId: UUID, newStatus: OrderStatus): Boolean {
-            val order = stored[orderId] ?: return false
-            stored[orderId] = order.copy(status = newStatus)
-            return true
         }
     }
 }

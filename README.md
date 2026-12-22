@@ -1,4 +1,4 @@
-# Order Management — Laboratories 1–8
+# Order Management — Laboratories 1–9
 
 Kotlin + Exposed + PostgreSQL baseline for the *Corporate Application Development with Kotlin and SQL* course.
 This project is the starting point for all ten laboratory works.
@@ -256,16 +256,22 @@ fails), `updateStatus`, `findPendingOlderThan`, a stale snapshot, a stale snapsh
 |---|---:|
 | `ModuleBoundariesTest` | 2 |
 | `OrderServiceTest` | 11 |
+| `OrderDomainUnitTest` (Lab 9) | 6 |
 | `OrderRepositoryIntegrationTest` | 7 |
+| `ExposedOrderRepositoryContainerTest` (Lab 9) | 6 |
 | `OptimisticLockingTest` | 3 |
 | `CreateOrderValidationTest` | 3 |
 | `OrderResponseSerializationTest` | 1 |
+| `OrderApiTest` (Lab 9) | 3 |
 | `ConnectionPoolLoadTest` | 1 |
-| **Total** | **28** |
+| `AuthServiceTest` (Lab 8) | 7 |
+| `AuditTrailIntegrationTest` (Lab 8) | 3 |
+| **Total** | **53** |
 
 `CreateOrderValidationTest` covers the Lab 6 request rules and `OrderResponseSerializationTest`
-pins `total` to a JSON string. The table is the state after Lab 6; `logs/lab5-tests.txt` is the
-Lab 5 capture and therefore shows the earlier 19.
+pins `total` to a JSON string. Lab 9 adds the three rows marked above: unit tests on a fake
+repository, integration tests against a Testcontainers PostgreSQL, and Ktor `testApplication`
+tests. `logs/lab5-tests.txt` is the Lab 5 capture and therefore shows the earlier 19.
 
 ### Pool behaviour
 
@@ -436,7 +442,8 @@ so a `403` or a domain `409` writes no audit row.
 
 Verification:
 
-- `gradlew test`: **38 tests, 0 failures**. `AuthServiceTest` (7) verifies the seeded hashes,
+- `gradlew test`: **38 tests, 0 failures at the end of Lab 8** (53 after Lab 9's 15 tests).
+  `AuthServiceTest` (7) verifies the seeded hashes,
   claim mapping, the one-hour lifetime, expired and tampered tokens, and the role flag;
   `AuditTrailIntegrationTest` (3) covers confirm, cancel and one row per transition.
 - `http/lab8-security.http`: **14 requests, 0 failed tests** against a scratch `corporate_demo`
@@ -461,6 +468,49 @@ docker run --rm --add-host=host.docker.internal:host-gateway `
   jetbrains/intellij-http-client -D http/lab8-security.http
 ```
 
+## Laboratory 9 — unit and integration tests
+
+| Piece | Code |
+|---|---|
+| Repository fake | `support/InMemoryOrderRepository.kt` — mutable map behind the real `OrderRepository` port |
+| Unit tests | `orders/OrderDomainUnitTest.kt` — 6 tests, no database, no Docker |
+| Container base | `support/DatabaseTest.kt` — `postgres:14.8` via Testcontainers + Flyway V1–V9 |
+| Integration tests | `orders/ExposedOrderRepositoryContainerTest.kt` — 6 tests against that container |
+| API tests | `api/OrderApiTest.kt` — Ktor `testApplication`: 201 happy path, 400 validation, 401 no token |
+| Test report | `docs/lab9-testing.md` |
+
+Dependencies added to `build.gradle.kts`: `ktor-server-test-host:3.4.4`,
+`org.testcontainers:testcontainers`, `:postgresql`, `:junit-jupiter` at **1.21.4**, and Flyway
+10.22.0 in the test runtime so the base class can apply `db/migration` to the container. JUnit 5
+was already enabled with `useJUnitPlatform()`.
+
+- **Unit tests** run the real `OrderService` and `Order` aggregate against the in-memory fake and
+  finish in milliseconds: create, confirm, cancel a `SHIPPED` order (`InvalidOrderStateException`
+  via `assertFailsWith`), empty item list (`IllegalArgumentException`), unknown customer, and
+  illegal `changeStatus` targets.
+- **Integration tests** start `PostgreSQLContainer<Nothing>("postgres:14.8")` once in `@BeforeAll`,
+  open a HikariCP pool through `DatabaseFactory.open`, apply the nine migrations, and truncate
+  `audit_log, order_items, orders, products, customers` before each test. They cover atomic
+  create, `findWithItems`, rollback of a failed insert (unknown customer leaves 0 orders and 0
+  items), optimistic locking (`OptimisticLockException` on a stale snapshot), `updateStatus`, and
+  `findPendingOlderThan`.
+- **API tests** call the real `module(...)` through `testApplication`, so routing, JWT
+  authentication and JSON serialization are the production code; only persistence is the fake.
+  The happy path asserts `201`, `status=PENDING` and `total="25.00"` as a JSON string.
+
+Testcontainers 1.21.4 is required on this machine: 1.20.4's Docker handshake fails against Docker
+Engine 29.9.3 (API 1.56), while 1.21.4 works with no `api.version` override.
+
+Verification — `.\gradlew.bat cleanTest test`:
+
+```
+53 tests, 0 failures, 0 errors, 0 skipped   (38 existing + 6 unit + 6 container + 3 API)
+```
+
+Docker must be running for the six container tests. Gradle's HTML report is written to
+`build/reports/tests/test/index.html`, the console capture is `logs\lab9-tests.txt`, and
+`docs/lab9-testing.md` lists every test method and its assertion.
+
 ## Project layout
 
 ```
@@ -480,6 +530,7 @@ order-app/
   docs/lab6-reflection.md
   docs/lab7-migrations.md
   docs/lab8-security.md
+  docs/lab9-testing.md
   src/main/kotlin/com/example/
     Main.kt                  # Lab 1: SELECT version(), SELECT 1
     shared/infrastructure/   # DatabaseFactory (Hikari + Exposed)
@@ -495,12 +546,14 @@ order-app/
     api/                     # DTOs, routes, CustomerLookupAdapter, composition root
     lab2/                    # Lab 2 script + its DSL helpers
   src/test/kotlin/com/example/
+    api/                     # Lab 9: Ktor testApplication tests for POST /orders
     architecture/            # ArchUnit boundary rules
     orders/                  # service invariants, event delivery, repository integration,
-                             # optimistic locking, audit trail
+                             # optimistic locking, audit trail, Lab 9 unit + container tests
     security/                # login, token lifetime, expired/tampered tokens, roles
     shared/                  # ConnectionPoolLoadTest
-    support/                 # TestDatabase + fixtures for corporate_test
+    support/                 # TestDatabase + fixtures for corporate_test, InMemoryOrderRepository,
+                             # DatabaseTest (Testcontainers)
   src/main/resources/logback.xml
   src/test/resources/logback-test.xml   # HikariCP + Exposed DEBUG for tests only
   logs/                      # ignored by git; captured in proof-of-work.zip
@@ -510,7 +563,8 @@ order-app/
 
 ```powershell
 .\gradlew.bat build          # compile + test
-.\gradlew.bat test           # full suite (38) against corporate_test
+.\gradlew.bat test           # full suite (53): corporate_test + one Testcontainers PostgreSQL
+.\gradlew.bat test --tests "com.example.orders.OrderDomainUnitTest" --tests "com.example.api.OrderApiTest"  # Lab 9, no database or Docker needed
 .\gradlew.bat flywayMigrate  # Lab 7/8: apply db/migration to corporate_dev
 .\gradlew.bat flywayInfo     # show applied and pending versions
 .\gradlew.bat run            # Lab 1: connect and print the PostgreSQL version
@@ -599,6 +653,9 @@ Two stale-state rules learned the hard way:
 | `logs\lab8-flyway.txt` | `gradlew flywayInfo` after Lab 8: versions 1–9 applied |
 | `logs\lab8-http.txt` | `lab8-security.http` through the JetBrains CLI: 14 requests, 0 failed tests |
 | `logs\lab8-audit.txt` | `audit_log` after the run: clerk confirm + admin cancel, no rows from 403/409 |
+| `logs\lab9-tests.txt` | `gradlew cleanTest test` at Lab 9: every test PASSED, 0 failed, Testcontainers output included |
+| `logs\lab9-summary.txt` | Lab 9 per-class summary from the JUnit XML: 53 tests, 0 failures, 0 errors, 0 skipped |
+| `docs\lab9-testing.md` | Lab 9 test report: per-class counts, every test method and its assertion |
 
 The GigaIDE screenshots are the one manual deliverable: open the Database tool window, connect to
 `corporate_dev@localhost`, refresh `public`, and capture the schema tree and the two SQL-console queries
@@ -616,8 +673,13 @@ docker run -d --name pg-corporate -p 5434:5432 -v corporate_pgdata:/var/lib/post
 
 ## Notes for the following labs
 
-- Flyway migrations are **append-only**. Lab 9 must add `V10__…`; never edit V1–V9 after they have
-  been applied, or `flywayValidate` fails on the checksum.
+- Flyway migrations are **append-only**. Lab 10 makes no schema change; any future migration must
+  be `V10__…`. Never edit V1–V9 after they have been applied, or `flywayValidate` fails on the
+  checksum.
+- Testcontainers **1.21.4** is pinned for Docker Engine 29 (API 1.56). Do not downgrade to 1.20.4:
+  its Docker handshake fails with a 400 from `/info` on this machine.
+- `ExposedOrderRepositoryContainerTest` needs Docker running. The other 47 tests do not start a
+  container; the unit + API tests need neither Docker nor PostgreSQL.
 - `CREATE INDEX CONCURRENTLY` needs both `executeInTransaction=false` in its `.sql.conf` and
   `flyway.postgresql.transactional.lock=false` in `flyway.conf`.
 - Lab 8 tokens are HMAC-SHA256 with a one-hour expiry and no refresh token. A real deployment sets
