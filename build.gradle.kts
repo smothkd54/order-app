@@ -1,3 +1,5 @@
+import com.github.jengelman.gradle.plugins.shadow.transformers.ManifestResourceTransformer
+
 buildscript {
     repositories {
         mavenCentral()
@@ -16,6 +18,8 @@ plugins {
     kotlin("plugin.serialization") version "2.3.20"
     application
     id("org.flywaydb.flyway") version "10.22.0"
+    // Lab 10: self-contained executable JAR for the Docker image.
+    id("com.gradleup.shadow") version "8.3.11"
 }
 
 group = "com.example"
@@ -34,8 +38,13 @@ dependencies {
     implementation("com.zaxxer:HikariCP:6.2.1")
 
     // HikariCP logs through SLF4J; without a binding every run prints a warning.
-    // Lab 10 replaces this with the JSON encoder configuration.
+    // Lab 10: the production logback.xml uses this encoder to emit one JSON object per line.
     implementation("ch.qos.logback:logback-classic:1.5.18")
+    implementation("net.logstash.logback:logstash-logback-encoder:8.1")
+
+    // Lab 10: Prometheus metrics and the /health endpoint.
+    implementation("io.ktor:ktor-server-metrics-micrometer:3.4.4")
+    implementation("io.micrometer:micrometer-registry-prometheus:1.16.2")
 
     // Ktor 3.4.4 is the newest release whose Kotlin metadata (stdlib 2.3.0) is
     // readable by the 2.3.20 compiler. 3.5.x and 3.6.x declare stdlib 2.3.21.
@@ -77,6 +86,7 @@ kotlin {
 }
 
 application {
+    // `gradlew run` and installDist stay on the Laboratory 1 checklist.
     mainClass.set("com.example.MainKt")
 }
 
@@ -86,6 +96,19 @@ tasks.register<JavaExec>("lab2") {
     description = "Runs the Laboratory 2 script: DSL CRUD, joins, DAO, validation, rollback."
     mainClass.set("com.example.lab2.Lab2ScriptKt")
     classpath = sourceSets["main"].runtimeClasspath
+}
+
+// Lab 10: build/libs/app.jar is the fat JAR the Dockerfile copies into the runtime image.
+// The JAR starts the Ktor API even though `application.mainClass` stays on Lab 1.
+tasks.shadowJar {
+    archiveFileName.set("app.jar")
+    mergeServiceFiles()
+    // Application plugin's Main-Class (com.example.MainKt) is inherited by the
+    // shadow task; this transformer writes the API entry point into the final
+    // MANIFEST.MF so `java -jar app.jar` starts Ktor.
+    transform(ManifestResourceTransformer::class.java) {
+        mainClass = "com.example.api.ApplicationKt"
+    }
 }
 
 tasks.test {

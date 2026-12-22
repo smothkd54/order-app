@@ -10,6 +10,7 @@ import com.example.orders.domain.OrderStatus
 import com.example.security.AuthService
 import com.example.security.JwtService
 import com.example.security.UserPrincipal
+import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.server.application.Application
@@ -21,17 +22,21 @@ import io.ktor.server.auth.Authentication
 import io.ktor.server.auth.authenticate
 import io.ktor.server.auth.jwt.jwt
 import io.ktor.server.auth.principal
+import io.ktor.server.metrics.micrometer.MicrometerMetrics
 import io.ktor.server.plugins.BadRequestException
 import io.ktor.server.plugins.ContentTransformationException
 import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.server.plugins.statuspages.StatusPages
 import io.ktor.server.request.receive
 import io.ktor.server.response.respond
+import io.ktor.server.response.respondText
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.put
 import io.ktor.server.routing.route
 import io.ktor.server.routing.routing
+import io.micrometer.prometheusmetrics.PrometheusConfig
+import io.micrometer.prometheusmetrics.PrometheusMeterRegistry
 import kotlinx.serialization.json.Json
 import java.util.UUID
 
@@ -50,9 +55,22 @@ fun Application.module(
     orderService: OrderService,
     authService: AuthService,
     jwtService: JwtService,
+    prometheusRegistry: PrometheusMeterRegistry = PrometheusMeterRegistry(PrometheusConfig.DEFAULT),
+    healthCheck: HealthCheck = HealthCheck { },
 ) {
     install(ContentNegotiation) {
         json(Json { prettyPrint = true })
+    }
+
+    // Lab 10: one JSON log line per request, with requestId and userId in the MDC.
+    install(RequestLogging)
+
+    // Lab 10: Ktor records http.server.requests; Prometheus exposes it as
+    // http_server_requests_seconds_count on GET /metrics.
+    install(MicrometerMetrics) {
+        registry = prometheusRegistry
+        // Prometheus renders this timer as http_server_requests_seconds_count.
+        metricName = "http.server.requests"
     }
 
     // Lab 8: bearer-token authentication. The verifier checks signature,
@@ -105,6 +123,28 @@ fun Application.module(
     }
 
     routing {
+        // Lab 10 operational endpoints: public, no JWT, used by Docker and Prometheus.
+        get("/health") {
+            try {
+                healthCheck.check()
+                call.respondText("""{"status":"UP"}""", ContentType.Application.Json)
+            } catch (cause: Exception) {
+                call.application.log.warn("health check failed: {}", cause.message)
+                call.respondText(
+                    """{"status":"DOWN"}""",
+                    ContentType.Application.Json,
+                    HttpStatusCode.ServiceUnavailable,
+                )
+            }
+        }
+
+        get("/metrics") {
+            call.respondText(
+                text = prometheusRegistry.scrape(),
+                contentType = ContentType.parse("text/plain; version=0.0.4; charset=utf-8"),
+            )
+        }
+
         route("/api/v1") {
             // The only public endpoint. Everything below authenticate() needs a token.
             post("/auth/login") {

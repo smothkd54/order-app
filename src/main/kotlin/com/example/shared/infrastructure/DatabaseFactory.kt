@@ -36,17 +36,34 @@ object DatabaseFactory {
 
     fun targetDescription(): String = "$url (user '$user')"
 
-    fun connect(): Database = open(url, user, secret).database
+    /** The environment-driven pool used by the API server (Lab 10). */
+    fun openFromEnvironment(
+        poolName: String = "corporate-pool",
+        registerShutdownHook: Boolean = true,
+    ): DatabaseHandle = open(
+        url = url,
+        user = user,
+        password = secret,
+        poolName = poolName,
+        registerShutdownHook = registerShutdownHook,
+    )
+
+    fun connect(): Database = openFromEnvironment().database
 
     /**
      * Lab 5 test hook: the same pool configuration against an explicit target.
      * [connect] stays the environment-driven entry point used by the app.
+     *
+     * Lab 10: the API server passes [registerShutdownHook] = false and closes the
+     * pool itself after Ktor has drained in-flight requests, so the two JVM
+     * shutdown hooks cannot race each other.
      */
     fun open(
         url: String,
         user: String,
         password: String,
         poolName: String = "corporate-pool",
+        registerShutdownHook: Boolean = true,
     ): DatabaseHandle {
         val config = HikariConfig().apply {
             jdbcUrl = url
@@ -62,7 +79,9 @@ object DatabaseFactory {
         }
 
         val dataSource = HikariDataSource(config)
-        Runtime.getRuntime().addShutdownHook(Thread { dataSource.close() })
+        if (registerShutdownHook) {
+            Runtime.getRuntime().addShutdownHook(Thread { dataSource.close() })
+        }
         return DatabaseHandle(Database.connect(dataSource), dataSource)
     }
 }

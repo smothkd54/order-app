@@ -1,4 +1,4 @@
-# Order Management — Laboratories 1–9
+# Order Management — Laboratories 1–10
 
 Kotlin + Exposed + PostgreSQL baseline for the *Corporate Application Development with Kotlin and SQL* course.
 This project is the starting point for all ten laboratory works.
@@ -276,7 +276,8 @@ tests. `logs/lab5-tests.txt` is the Lab 5 capture and therefore shows the earlie
 ### Pool behaviour
 
 `src/test/resources/logback-test.xml` keeps `com.zaxxer.hikari` at DEBUG; the main
-`logback.xml` stays at INFO so `gradlew run` and `gradlew lab2` remain quiet. `ConnectionPoolLoadTest` runs 100 concurrent
+`logback.xml` stays at INFO so `gradlew run` and `gradlew lab2` remain quiet (Lab 10 turns it into
+one JSON object per line). `ConnectionPoolLoadTest` runs 100 concurrent
 transactions, each holding a connection for 200 ms, through the 10-connection pool. The captured run
 reported:
 
@@ -442,7 +443,8 @@ so a `403` or a domain `409` writes no audit row.
 
 Verification:
 
-- `gradlew test`: **38 tests, 0 failures at the end of Lab 8** (53 after Lab 9's 15 tests).
+- `gradlew test`: **38 tests, 0 failures at the end of Lab 8** (53 after Lab 9's 15 tests, 58 after
+  Lab 10's 5).
   `AuthServiceTest` (7) verifies the seeded hashes,
   claim mapping, the one-hour lifetime, expired and tampered tokens, and the role flag;
   `AuditTrailIntegrationTest` (3) covers confirm, cancel and one row per transition.
@@ -511,6 +513,72 @@ Docker must be running for the six container tests. Gradle's HTML report is writ
 `build/reports/tests/test/index.html`, the console capture is `logs\lab9-tests.txt`, and
 `docs/lab9-testing.md` lists every test method and its assertion.
 
+## Laboratory 10 — Docker, structured logging, metrics and health
+
+| Piece | Code / file |
+|---|---|
+| Fat JAR | Shadow plugin `8.3.11`; `.\gradlew.bat shadowJar` → `build/libs/app.jar` (31,551,481 bytes), manifest `Main-Class: com.example.api.ApplicationKt` |
+| Image | `Dockerfile`: `gradle:8-jdk17` build stage → `eclipse-temurin:17-jre` runtime stage, `app.jar`, `curl`, `HEALTHCHECK`, exec-form `ENTRYPOINT` |
+| Stack | `docker-compose.yml`: `postgres:14.8` with named volume + V1–V9 init scripts, `order-app` with `DB_URL=jdbc:postgresql://postgres:5432/corporate_dev`, port `8080:8080`, `stop_grace_period: 30s` |
+| JSON logs | `src/main/resources/logback.xml` (`LoggingEventCompositeJsonEncoder`, logstash-logback-encoder 8.1) + `api/RequestLogging.kt` |
+| Health | `GET /health` → `SELECT 1` → `{"status":"UP"}` (or `503 {"status":"DOWN"}`) |
+| Metrics | `GET /metrics` → Prometheus scrape with `http_server_requests_seconds_count`; `MicrometerMetrics` timer `http.server.requests` |
+| Graceful shutdown | `api/Application.kt`: Ktor `stop(2000, 20000)` then HikariCP close; script `scripts/lab10-graceful-shutdown.ps1` |
+| Tests | `api/Lab10OperationsTest.kt` — 5 `testApplication` tests (health UP/DOWN, metrics, request id, MDC correlation) |
+| Report | `docs/lab10-deployment.md`; optional requests `http/lab10-operations.http` |
+
+`gradlew run` still runs Lab 1's `com.example.MainKt`; only the shaded JAR manifest points at the
+Ktor API (`ManifestResourceTransformer` overrides the manifest inherited from the `application`
+plugin). The fat JAR bundles Ktor/Netty, Exposed, HikariCP, PostgreSQL driver, Logback + Logstash
+encoder and Micrometer, so the runtime image needs no dependency directory.
+
+```powershell
+.\gradlew.bat shadowJar
+docker build -t order-app .
+docker compose up -d --build
+docker compose ps
+curl.exe -sS http://localhost:8080/health
+curl.exe -sS http://localhost:8080/metrics
+```
+
+- **Structured logs:** one JSON object per line with `timestamp`, `level`, `logger`, `message`,
+  `requestId`, `userId` (plus `thread`; `stackTrace` when an exception is logged). `RequestLogging`
+  accepts a sane `X-Request-ID` or generates a UUID, echoes it in the response, and maps the JWT
+  principal to `userId` (`anonymous` on public routes; `service`/`anonymous` on startup/shutdown
+  lines). Container evidence `logs\lab10-app-logs.jsonl` had 14 lines, all valid JSON, all six
+  fields present; a request with `X-Request-ID: lab10-container-demo-001` logged that ID with the
+  admin UUID as `userId`.
+- **Health and metrics:** the container health check calls `/health`, which executes `SELECT 1`
+  through the Exposed transaction and returns compact `{"status":"UP"}`. `/metrics` returns
+  `text/plain` with `http_server_requests_seconds_count{address=...,method="GET",route="/api/v1/orders",status="200",throwable="n/a"} 1`
+  and the other timer/JVM series.
+- **Graceful shutdown:** the app disables Ktor's and HikariCP's individual hooks and owns one hook:
+  log signal, `server.stop(grace = 2 s, timeout = 20 s)`, then `dataSource.close()`. The reproduction
+  script holds `ACCESS EXCLUSIVE` on `orders` for 8 s, starts `GET /api/v1/orders`, waits until
+  PostgreSQL shows the SELECT waiting on the lock, then sends SIGTERM. Result: the request returned
+  **200 in 7.92 s** (7.9 s after SIGTERM), the access log line was written, HikariCP logged
+  `Shutdown initiated/completed`, then `Shutdown complete`; container `ExitCode=143`,
+  `OOMKilled=false` (no SIGKILL), ~11.5 s after the lock started.
+- **Tests:** 5 new tests in `Lab10OperationsTest` cover `/health` UP + probe invocation, `/health`
+  DOWN on failure, `http_server_requests_seconds_count` tags, Logback MDC `requestId`/`userId` for
+  anonymous and authenticated calls, and generated/invalid `X-Request-ID` replacement.
+
+Verification — `.\gradlew.bat cleanTest test`:
+
+```
+58 tests, 0 failures, 0 errors, 0 skipped   (53 from Labs 1–9 + 5 Lab 10)
+```
+
+`http/lab10-operations.http` run through the Dockerized JetBrains HTTP client against the compose
+stack reported `5 requests completed, 0 have failed tests` (`logs\lab10-http-client.txt`): health,
+metrics scrape, admin login, correlated `GET /api/v1/orders` and a generated `X-Request-ID`.
+
+Evidence: `logs\lab10-docker-build.txt`, `logs\lab10-health.txt`, `logs\lab10-metrics.txt`,
+`logs\lab10-app-logs.jsonl`, `logs\lab10-tests.txt`, `logs\lab10-summary.txt`,
+`logs\lab10-graceful-shutdown.txt`, `logs\lab10-graceful-app.jsonl` and
+`docs\lab10-graceful-shutdown.png`. `docker compose down -v` removes the stack and resets the
+database volume; `docker compose up -d` reruns the V1–V9 init scripts.
+
 ## Project layout
 
 ```
@@ -518,22 +586,28 @@ order-app/
   build.gradle.kts
   settings.gradle.kts
   gradle.properties
+  Dockerfile                 # Lab 10: multi-stage Gradle build + Temurin JRE runtime
+  docker-compose.yml         # Lab 10: postgres:14.8 (volume) + order-app
+  .dockerignore
   RUN-LAB1.cmd
   RUN-LAB2.cmd
-  scripts/run-lab.cmd
+  scripts/lab10-graceful-shutdown.ps1  # SIGTERM + in-flight request evidence
   lab3/                      # schema.sql, seed.sql, queries.sql, explain.sql
-  db/migration/              # Flyway V1..V9
+  db/migration/              # Flyway V1..V9 (also mounted as Compose init scripts)
   flyway.conf                # session-level PostgreSQL advisory lock for V5
   http/lab6-orders.http      # Lab 6 REST deliverable, runnable with the ijhttp CLI
   http/lab8-security.http    # Lab 8 login, 401/403/409 scenarios
+  http/lab10-operations.http # Lab 10 health, metrics, login, correlated order read
   docs/lab4-boundaries.md
   docs/lab6-reflection.md
   docs/lab7-migrations.md
   docs/lab8-security.md
   docs/lab9-testing.md
+  docs/lab10-deployment.md
+  docs/lab10-graceful-shutdown.png
   src/main/kotlin/com/example/
     Main.kt                  # Lab 1: SELECT version(), SELECT 1
-    shared/infrastructure/   # DatabaseFactory (Hikari + Exposed)
+    shared/infrastructure/   # DatabaseFactory (Hikari + Exposed, optional hook)
     shared/events/           # DomainEvent, OrderPlaced, InProcessEventBus
     customers/domain/        # Customer
     customers/application/   # CustomerRepository, CustomerService
@@ -543,10 +617,10 @@ order-app/
     orders/infrastructure/   # tables, ExposedOrderRepository, ExposedProductPrices,
                              # ExposedAuditTrail
     security/                # User, Role, Users table, AuthService, JwtService, BCrypt
-    api/                     # DTOs, routes, CustomerLookupAdapter, composition root
+    api/                     # DTOs, routes, RequestLogging, CustomerLookupAdapter, composition root
     lab2/                    # Lab 2 script + its DSL helpers
   src/test/kotlin/com/example/
-    api/                     # Lab 9: Ktor testApplication tests for POST /orders
+    api/                     # Ktor testApplication tests: OrderApiTest, Lab10OperationsTest, ...
     architecture/            # ArchUnit boundary rules
     orders/                  # service invariants, event delivery, repository integration,
                              # optimistic locking, audit trail, Lab 9 unit + container tests
@@ -554,7 +628,7 @@ order-app/
     shared/                  # ConnectionPoolLoadTest
     support/                 # TestDatabase + fixtures for corporate_test, InMemoryOrderRepository,
                              # DatabaseTest (Testcontainers)
-  src/main/resources/logback.xml
+  src/main/resources/logback.xml        # Lab 10 JSON encoder for production/container logs
   src/test/resources/logback-test.xml   # HikariCP + Exposed DEBUG for tests only
   logs/                      # ignored by git; captured in proof-of-work.zip
 ```
@@ -563,13 +637,18 @@ order-app/
 
 ```powershell
 .\gradlew.bat build          # compile + test
-.\gradlew.bat test           # full suite (53): corporate_test + one Testcontainers PostgreSQL
+.\gradlew.bat test           # full suite (58): corporate_test + one Testcontainers PostgreSQL
 .\gradlew.bat test --tests "com.example.orders.OrderDomainUnitTest" --tests "com.example.api.OrderApiTest"  # Lab 9, no database or Docker needed
 .\gradlew.bat flywayMigrate  # Lab 7/8: apply db/migration to corporate_dev
 .\gradlew.bat flywayInfo     # show applied and pending versions
 .\gradlew.bat run            # Lab 1: connect and print the PostgreSQL version
 .\gradlew.bat lab2           # Lab 2: DSL + DAO + validation + rollback demo
 .\gradlew.bat installDist    # produces build/install/order-app/bin/order-app.bat
+.\gradlew.bat shadowJar      # Lab 10: produces build/libs/app.jar (API main class, all deps)
+java -jar build\libs\app.jar # run the fat JAR (needs DB_URL / DB_PASSWORD, default native DB)
+docker build -t order-app .  # Lab 10: multi-stage image
+docker compose up -d --build # Lab 10: postgres:14.8 + order-app, API on http://localhost:8080
+docker compose down          # stop the stack (add -v to delete the database volume)
 ```
 
 Expected output:
@@ -656,6 +735,16 @@ Two stale-state rules learned the hard way:
 | `logs\lab9-tests.txt` | `gradlew cleanTest test` at Lab 9: every test PASSED, 0 failed, Testcontainers output included |
 | `logs\lab9-summary.txt` | Lab 9 per-class summary from the JUnit XML: 53 tests, 0 failures, 0 errors, 0 skipped |
 | `docs\lab9-testing.md` | Lab 9 test report: per-class counts, every test method and its assertion |
+| `logs\lab10-docker-build.txt` | `docker build -t order-app .`: multi-stage build, `shadowJar`, image export |
+| `logs\lab10-health.txt` | `curl -i /health` against the compose stack: `200`, `{"status":"UP"}` |
+| `logs\lab10-metrics.txt` | full Prometheus scrape (161 lines) with `http_server_requests_seconds_count` series |
+| `logs\lab10-app-logs.jsonl` | `docker logs` of the app container: every line valid JSON with all six fields |
+| `logs\lab10-graceful-shutdown.txt` | SIGTERM while `GET /api/v1/orders` was blocked: timeline, HTTP 200, exit 143, log order |
+| `logs\lab10-graceful-app.jsonl` | container JSON logs for the graceful shutdown run (signal, access log, pool close) |
+| `logs\lab10-tests.txt` / `logs\lab10-summary.txt` | `gradlew cleanTest test` at Lab 10: 58 tests, 0 failures, 0 errors, 0 skipped |
+| `logs\lab10-http-client.txt` | `lab10-operations.http` via `jetbrains/intellij-http-client`: 5 requests, 0 failed tests |
+| `docs\lab10-deployment.md` | Lab 10 report: Dockerfile/Compose, JSON schema, `/health`, `/metrics`, shutdown, tests |
+| `docs\lab10-graceful-shutdown.png` | screenshot of the captured graceful-shutdown evidence |
 
 The GigaIDE screenshots are the one manual deliverable: open the Database tool window, connect to
 `corporate_dev@localhost`, refresh `public`, and capture the schema tree and the two SQL-console queries
@@ -678,7 +767,7 @@ docker run -d --name pg-corporate -p 5434:5432 -v corporate_pgdata:/var/lib/post
   checksum.
 - Testcontainers **1.21.4** is pinned for Docker Engine 29 (API 1.56). Do not downgrade to 1.20.4:
   its Docker handshake fails with a 400 from `/info` on this machine.
-- `ExposedOrderRepositoryContainerTest` needs Docker running. The other 47 tests do not start a
+- `ExposedOrderRepositoryContainerTest` needs Docker running. The other 52 tests do not start a
   container; the unit + API tests need neither Docker nor PostgreSQL.
 - `CREATE INDEX CONCURRENTLY` needs both `executeInTransaction=false` in its `.sql.conf` and
   `flyway.postgresql.transactional.lock=false` in `flyway.conf`.
@@ -689,4 +778,9 @@ docker run -d --name pg-corporate -p 5434:5432 -v corporate_pgdata:/var/lib/post
 - Exposed **1.0.0** uses `org.jetbrains.exposed.v1.*`; the syllabus snippets are 0.4x/0.5x code.
 - The SQL logger is named **`Exposed`** (not `org.jetbrains.exposed`).
   `src/test/resources/logback-test.xml` sets it to DEBUG for tests; `src/main/resources/logback.xml`
-  stays at INFO so Lab 1 and Lab 2 runs keep only application output and HikariCP start/shutdown lines.
+  is the Lab 10 JSON encoder at INFO, so Lab 1/Lab 2 runs print one JSON object per line with the
+  same fields as the container logs.
+- Lab 10 Compose publishes only `8080:8080`; PostgreSQL is reachable only on the Compose network
+  as `postgres:5432`, so the native Windows service on 5434 is unaffected. Container schema setup
+  uses the Flyway scripts as one-time `docker-entrypoint-initdb.d` SQL; the Gradle `flyway*` tasks
+  remain the migration path for native databases (`corporate_dev`, `corporate_test`).

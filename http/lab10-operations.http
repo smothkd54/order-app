@@ -1,0 +1,74 @@
+# Laboratory 10 - Docker, JSON logs, metrics and graceful shutdown
+#
+# Run against the compose stack started in order-app/:
+#   docker compose up -d --build
+#
+# Then, from Git Bash / PowerShell or the JetBrains HTTP client:
+#   docker run --rm --add-host=host.docker.internal:host-gateway ^
+#     -v "%CD%:/workdir" -w /workdir jetbrains/intellij-http-client -D --no-progress http/lab10-operations.http
+#
+# Expected:
+#   /health  -> 200 {"status":"UP"}
+#   /metrics -> 200 text/plain with http_server_requests_seconds_count
+#   /api/v1/orders with admin JWT -> 200 (the compose database starts empty, so [])
+
+@baseUrl = http://localhost:8080
+
+### 1. Health check (runs SELECT 1 against PostgreSQL)
+# expect 200, body {"status":"UP"}
+GET {{baseUrl}}/health
+
+> {%
+    client.test("health returns 200 UP", function () {
+        client.assert(response.status === 200, "expected 200, got " + response.status);
+        client.assert(response.body.status === "UP", "expected status UP");
+        client.assert(response.headers.valueOf("X-Request-ID") !== null, "expected X-Request-ID header");
+    });
+%}
+
+### 2. Prometheus scrape
+# expect 200, contains http_server_requests_seconds_count
+GET {{baseUrl}}/metrics
+
+> {%
+    client.test("metrics expose http_server_requests_seconds_count", function () {
+        client.assert(response.status === 200, "expected 200, got " + response.status);
+        client.assert(response.body.indexOf("http_server_requests_seconds_count") >= 0,
+            "missing http_server_requests_seconds_count");
+    });
+%}
+
+### 3. Login as admin and remember the token
+# expect 200, {"token": "..."}
+POST {{baseUrl}}/api/v1/auth/login
+Content-Type: application/json
+
+{
+  "username": "admin",
+  "password": "admin123"
+}
+
+> {%
+    client.test("admin login returns 200", function () {
+        client.assert(response.status === 200, "expected 200, got " + response.status);
+    });
+    client.global.set("adminToken", response.body.token);
+%}
+
+### 4. Correlated request: X-Request-ID is echoed and appears in the JSON log with the admin userId
+# expect 200
+GET {{baseUrl}}/api/v1/orders
+Authorization: Bearer {{adminToken}}
+X-Request-ID: lab10-http-client-demo
+
+> {%
+    client.test("X-Request-ID is echoed", function () {
+        client.assert(response.status === 200, "expected 200, got " + response.status);
+        client.assert(response.headers.valueOf("X-Request-ID") === "lab10-http-client-demo",
+            "X-Request-ID was not echoed");
+    });
+%}
+
+### 5. Health check with a generated request ID (no header supplied)
+# expect 200 and a generated UUID in the response X-Request-ID header
+GET {{baseUrl}}/health

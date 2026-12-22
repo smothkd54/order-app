@@ -1,0 +1,18 @@
+# Lab 10: do not send build output, IDE metadata or lab evidence to the Docker daemon.
+.git
+.gitignore
+.gradle
+.kotlin
+.idea
+.gigaide
+build
+logs
+share
+http
+docs
+lab3
+scripts
+*.cmd
+*.md
+flyway.conf
+RUN-LAB*.cmd

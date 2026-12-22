@@ -1,0 +1,47 @@
+# Lab 10: PostgreSQL 14.8 + the order-app image built from ./Dockerfile.
+#
+#   docker compose up -d --build
+#   docker compose logs -f order-app
+#   docker compose down            (add -v to delete the database volume)
+#
+# PostgreSQL is not published on the host: the native Windows service already
+# owns port 5434. Only the API is published, on host port 8080.
+services:
+  postgres:
+    image: postgres:14.8
+    environment:
+      POSTGRES_DB: corporate_dev
+      POSTGRES_USER: gigaide
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-orderapp}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      # The official image runs these *.sql files in name order (V1..V9) the
+      # first time the volume is empty, using the same scripts as Flyway.
+      - ./db/migration:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gigaide -d corporate_dev"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+
+  order-app:
+    build: .
+    image: order-app
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DB_URL: jdbc:postgresql://postgres:5432/corporate_dev
+      DB_USER: gigaide
+      DB_PASSWORD: ${DB_PASSWORD:-orderapp}
+      JWT_SECRET: ${JWT_SECRET:-lab10-compose-secret-change-me-32-bytes-min}
+      JWT_ISSUER: corporate-api
+      JWT_AUDIENCE: corporate-clients
+    ports:
+      - "8080:8080"
+    # The application's own drain deadline is 20 s; leave Docker room so a
+    # slow in-flight request is never SIGKILLed at the default 10 s.
+    stop_grace_period: 30s
+
+volumes:
+  postgres-data:
